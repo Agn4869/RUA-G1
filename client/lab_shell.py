@@ -145,6 +145,12 @@ class Shell(QWidget):
         self.config = Settings(self)
         self.content.addWidget(self.config)
         self.logs = Records()
+        if os.environ.get("RUA_P0_REVIEW") == "1":
+            try:
+                from client.p0_review import attach
+                attach(self)
+            except Exception:
+                traceback.print_exc()
         self.content.addWidget(self.logs)
         from skydive_panel import SkydivePanel
         self.skydive = SkydivePanel(self)

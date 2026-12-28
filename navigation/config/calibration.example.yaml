@@ -1,0 +1,24 @@
+# Copy to private/navigation/. Null means unknown. No deployment defaults.
+source: null
+verified_at: null
+ros_domain_id: null
+rmw: null
+dds_interface: null
+clock_mapping_ns: null
+color_profile: null
+depth_profile: null
+depth_scale_m: null
+distortion_model: null
+intrinsics_by_resolution: null
+# T_target_from_source with metres, rotation convention and uncertainty.
+lidar_from_imu: null
+base_from_lidar: null
+torso_from_camera_at_stamp: null
+lidar_from_camera_at_stamp: null
+head_and_waist_joint_source: null
+validation_targets_m: [0.5, 1.0, 2.0]
+ground_truth_method: null
+raw_and_filtered_error_m: null
+sensor_delays_ms: null
+velocity_frame: null
+velocity_verified: false

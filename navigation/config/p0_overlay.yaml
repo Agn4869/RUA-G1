@@ -1,0 +1,12 @@
+# Parameter overrides only. Never launch without independent calibration.
+/**:
+  ros__parameters:
+    common:
+      img_en: 0
+      lidar_en: 1
+      lid_topic: /livox/lidar
+      imu_topic: /livox/imu
+    imu:
+      imu_en: true
+    wheel:
+      enable_wheel_odom: false
