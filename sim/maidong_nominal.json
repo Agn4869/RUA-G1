@@ -1,0 +1,8 @@
+{
+  "mass_kg": 0.62,
+  "table_friction": 1.25,
+  "turns": 1.5,
+  "pitch_m": 0.004,
+  "breakaway_nm": 0.045,
+  "running_nm": 0.012
+}

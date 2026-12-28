@@ -1,0 +1,5 @@
+# Local ARM64 wheels only. Vendor SDK2 / ROS 2 supplied by the site.
+-r requirements_workstation.txt
+scipy>=1.10
+PyYAML>=6
+filelock>=3.12

@@ -1,0 +1,22 @@
+<mujoco model="fetch_coke_diagnostic_fridge">
+  <!-- Gala's self-generated physical baseline: passive door hinge, free can and contact geometry. -->
+  <worldbody>
+    <body name="fridge_cabinet" pos="1.4 0 0.7">
+      <geom name="fridge_back" type="box" pos="0.295 0 0" size="0.015 0.325 0.7" rgba="0.7 0.75 0.8 1"/>
+      <geom name="fridge_left" type="box" pos="0 -0.31 0" size="0.31 0.015 0.7" rgba="0.7 0.75 0.8 1"/>
+      <geom name="fridge_right" type="box" pos="0 0.31 0" size="0.31 0.015 0.7" rgba="0.7 0.75 0.8 1"/>
+      <geom name="fridge_top" type="box" pos="0 0 0.685" size="0.31 0.325 0.015" rgba="0.7 0.75 0.8 1"/>
+      <geom name="fridge_base" type="box" pos="0 0 -0.685" size="0.31 0.325 0.015" rgba="0.7 0.75 0.8 1"/>
+      <geom name="fridge_shelf" type="box" pos="0.05 0 0.16" size="0.24 0.29 0.012" friction="0.8 0.005 0.0001" rgba="0.9 0.9 0.92 1"/>
+    </body>
+    <body name="fridge_door" pos="1.09 -0.325 0.7">
+      <joint name="fridge_door_hinge" type="hinge" axis="0 0 1" range="0 1.74533" limited="true" damping="0.5" frictionloss="0.1"/>
+      <geom name="fridge_door_panel" type="box" pos="-0.02 0.325 0" size="0.02 0.325 0.68" mass="6.86" rgba="0.45 0.55 0.65 1"/>
+      <geom name="fridge_handle" type="capsule" fromto="-0.09 0.54 0.15 -0.09 0.54 0.31" size="0.018" mass="0.1" friction="1 0.005 0.0001" rgba="0.15 0.16 0.18 1"/>
+    </body>
+    <body name="coke_can" pos="1.45 0 0.933">
+      <freejoint name="coke_freejoint"/>
+      <geom name="coke_can_geom" type="cylinder" size="0.033 0.061" mass="0.36" friction="1.2 0.005 0.0001" rgba="0.8 0.05 0.05 1"/>
+    </body>
+  </worldbody>
+</mujoco>

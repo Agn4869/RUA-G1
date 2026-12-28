@@ -1,0 +1,8 @@
+# Overlay on the installed ARM64 lab dependencies without network access.
+ARG BASE=rua-g1:lab
+FROM ${BASE}
+WORKDIR /opt/rua
+COPY orin/ orin/
+COPY run_orin_container.sh ./
+RUN chmod -R a+rX orin && chmod a+r run_orin_container.sh && .venv-orin/bin/python -B -m py_compile orin/g1_trace.py orin/g1_control.py orin/g1_lab.py orin/tongyuan_g1_site/__init__.py
+ENV RUA_TRACE_DIR=/data

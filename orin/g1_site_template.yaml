@@ -1,0 +1,50 @@
+# G1 EDU 29 轴实验室联调。开关只由进程参数显式选择，dev7 四个配置保持关闭。
+mode: readonly
+# 独立的双掌试提权限，默认关闭。
+enable_grasp: false
+# Mode 5 only. Default gains when the arm writer is explicitly enabled.
+# gravity_arm_gain: 0.5
+# gravity_waist_gain: 0.0
+commissioned_site: false
+enable_motion: false
+enable_loco: false
+enable_posture: false
+source: lowstate
+end_effector: brainco_revo2
+calibrated_pad_force: false
+verified_torque: false
+urdf: null
+urdf_sha256: null
+cameras:
+  head:
+    source: unitree_videohub
+    model: D435i
+    serial: null
+    size: [640, 480]
+sensors:
+  interface: eth0
+  domain: 0
+  depth_size: [848, 480]
+  hands:
+    left:
+      topic: null
+      command_topic: null
+      command_joints: []
+      names:
+        thumb_metacarpal: left_thumb_metacarpal_joint
+        thumb_proximal: left_thumb_proximal_joint
+        index_proximal: left_index_proximal_joint
+        middle_proximal: left_middle_proximal_joint
+        ring_proximal: left_ring_proximal_joint
+        pinky_proximal: left_pinky_proximal_joint
+    right:
+      topic: null
+      command_topic: null
+      command_joints: []
+      names:
+        thumb_metacarpal: right_thumb_metacarpal_joint
+        thumb_proximal: right_thumb_proximal_joint
+        index_proximal: right_index_proximal_joint
+        middle_proximal: right_middle_proximal_joint
+        ring_proximal: right_ring_proximal_joint
+        pinky_proximal: right_pinky_proximal_joint

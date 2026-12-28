@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!run_orin_container.sh
+!wheel/
+!wheel/*.whl
+!wheel/requirements*.txt
+!orin/
+!orin/*.py
+!orin/start_g1_readonly.sh
+!orin/tongyuan_g1_site/
+!orin/tongyuan_g1_site/*.py

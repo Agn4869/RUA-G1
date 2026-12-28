@@ -1,0 +1,45 @@
+<mujoco model="Mizone_OpenArm_V2">
+  <compiler angle="radian" />
+  <option timestep=".002" integrator="implicitfast" cone="elliptic" impratio="10" />
+  <asset>
+    <texture name="pack" type="2d" file="textures/mizone_label_360.png" />
+    <material name="sleeve" texture="pack" specular=".04" emission=".22" />
+    <material name="blue_pet" rgba=".31 .68 .94 .44" emission=".07" specular="1" shininess=".82" />
+    <material name="polymer" rgba=".055 .25 .83 1" emission=".14" specular="0.35" />
+    <texture name="knurl" type="2d" file="textures/bottle_cap_knurl.png" />
+    <material name="grip" texture="knurl" emission=".15" />
+    <mesh name="BodyPET" file="BodyPET.obj" inertia="shell" />
+    <mesh name="LabelSleeve" file="LabelSleeve.obj" inertia="shell" />
+    <mesh name="WaterMeniscus" file="WaterMeniscus.obj" inertia="shell" />
+    <mesh name="CapSide" file="CapSide.obj" inertia="shell" />
+    <mesh name="CapTop" file="CapTop.obj" inertia="shell" />
+  <material name="water" rgba=".58 .86 1 .2" specular=".8" /></asset>
+  <worldbody>
+    <body name="bottle" pos="0 0 0">
+      <body name="cap" pos="0 0 .191">
+        <joint name="turn" axis="0 0 1" damping="0.006" armature="0.0002" />
+        <joint name="lift" type="slide" axis="0 0 1" range="0 .1" damping="0.2" solreflimit=".005 1" />
+        <geom name="lid" type="cylinder" size=".0198 .013" mass="0.006" rgba="0 0 0 0" contype="2" conaffinity="1" solref=".006 1" priority="1" />
+        <geom type="box" size=".005 .001 .0002" pos=".011 0 .0141" rgba="1 .92 .65 1" contype="0" conaffinity="0" />
+        <geom type="mesh" mesh="CapSide" material="grip" mass="0" contype="0" conaffinity="0" euler="0 0 3.15" />
+        <geom type="mesh" mesh="CapTop" material="polymer" mass="0" contype="0" conaffinity="0" euler="0 0 3.15" />
+      </body>
+      <geom type="cylinder" name="glass" size="0.0305 0.054" pos="0 0 0.054" rgba="0 0 0 0" contype="2" conaffinity="1" />
+      <geom type="cylinder" name="rib" size="0.028 0.0075" pos="0 0 0.11549999999999999" rgba="0 0 0 0" contype="2" conaffinity="1" />
+      <geom type="cylinder" name="shoulder" size="0.0304 0.008999999999999994" pos="0 0 0.132" rgba="0 0 0 0" contype="2" conaffinity="1" />
+      <geom type="cylinder" name="dome" size="0.029 0.01100000000000001" pos="0 0 0.152" rgba="0 0 0 0" contype="2" conaffinity="1" />
+      <geom type="cylinder" name="taper" size="0.026 0.00449999999999999" pos="0 0 0.16749999999999998" rgba="0 0 0 0" contype="2" conaffinity="1" />
+      <geom type="cylinder" name="neck" size="0.018 0.01050000000000001" pos="0 0 0.1825" rgba="0 0 0 0" contype="2" conaffinity="1" />
+      <geom type="cylinder" size="0.0185 .00085" pos="0 0 0.18" material="polymer" contype="0" conaffinity="0" />
+      <geom type="cylinder" size="0.0178 .00085" pos="0 0 0.184" material="blue_pet" contype="0" conaffinity="0" />
+      <geom type="cylinder" size="0.0178 .00085" pos="0 0 0.188" material="blue_pet" contype="0" conaffinity="0" />
+      <geom type="cylinder" size="0.0178 .00085" pos="0 0 0.192" material="blue_pet" contype="0" conaffinity="0" />
+      <geom type="mesh" mesh="BodyPET" material="blue_pet" mass="0" contype="0" conaffinity="0" euler="0 0 3.15" />
+      <geom type="mesh" mesh="LabelSleeve" material="sleeve" mass="0" contype="0" conaffinity="0" euler="0 0 3.15" />
+      <geom type="mesh" mesh="WaterMeniscus" material="water" mass="0" contype="0" conaffinity="0" euler="0 0 3.15" />
+    </body>
+  </worldbody>
+  <equality>
+    <joint name="locked" joint1="lift" solref=".004 1" />
+  </equality>
+</mujoco>

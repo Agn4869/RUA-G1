@@ -1,0 +1,6 @@
+{
+  "steps": [
+    {"tool": "lift"},
+    {"tool": "navigate", "target": "fridge"}
+  ]
+}

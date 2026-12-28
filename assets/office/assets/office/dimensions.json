@@ -1,0 +1,9 @@
+{
+  "ruler_mm": 300,
+  "table": {"length": 1200, "width": 600, "height": 750, "top": 23, "center_xy": [2460, -1150]},
+  "basket": {"mouth_long": 310, "mouth_short": 225, "base_long": 263, "base_short": 178, "rim_height": 132, "total_height": 300, "arch_diameter": 17, "mass_g": 225, "offset_xy": [-106, 44]},
+  "can": {"height": 115, "diameter": 66, "lid_diameter": 54, "volume_ml": 330, "mass_g": 350, "table_offset_xy": [94, -186]},
+  "fridge": {"width": 525, "depth": 582, "height": 1690, "split": 780, "door_thickness": 60, "gap": 9, "slot_height": 131, "slot_reach": 19, "slot_width": 25, "slot_from_gap": 20, "shelf_z": 1020, "hinge_right": true, "max_open_deg": 100, "door_masses_kg": [8.0, 5.5], "friction_torque_Nm": 0.28, "damping_Nms": 0.38},
+  "neighbors": {"tea_table_gap": 39, "cooler_gap": 26, "tea_table_height": 735, "tea_table_front_y": -50, "cooler_front_y": -25},
+  "office": {"pantry_xy": [-2790, -3050], "partition_tip_y": -2670, "locker_width": 865, "locker_height": 1835, "mobile_xy": [1780, -1250], "case_front_xy": [3920, -1240], "parcel_xy": [3870, -2090], "hoist_xy": [5220, -875], "chair_xy": [5790, -3730], "bench_centres_xy": [[4100, -7020], [460, -7020]], "bench_size": [1420, 3540]}
+}

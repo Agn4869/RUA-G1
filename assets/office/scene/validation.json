@@ -1,0 +1,79 @@
+{
+  "mujoco": "4.0.1",
+  "settled": {
+    "table": {
+      "support": "top",
+      "settle_s": 2.0,
+      "drift_xy_mm": 0.023
+    },
+    "basket": {
+      "support": "bottom",
+      "settle_s": 2.0,
+      "drift_xy_mm": 0.522
+    },
+    "fridge": {
+      "support": "fridge_shelf",
+      "settle_s": 2.0,
+      "drift_xy_mm": 0.022
+    }
+  },
+  "height_mm": {
+    "table": 750.0,
+    "arch": 1049.89,
+    "split": 780.0
+  },
+  "static_g1": {
+    "table": {
+      "non_floor_contacts": [],
+      "pose": "scale_only"
+    },
+    "basket": {
+      "non_floor_contacts": [],
+      "pose": "scale_only"
+    },
+    "fridge": {
+      "non_floor_contacts": [],
+      "pose": "scale_only"
+    }
+  },
+  "sweep": {
+    "fridge_door": {
+      "max_deg": 100.0,
+      "checked": 101
+    },
+    "freezer_door": {
+      "max_deg": 100.0,
+      "checked": 101
+    }
+  },
+  "probe": {
+    "final_deg": 89.98,
+    "contacts": [
+      "fridge_door_lip"
+    ],
+    "fixture_mm": 14,
+    "duration_s": 4.5
+  },
+  "routes": {
+    "direct": {
+      "length_m": 4.64,
+      "stations": 233,
+      "obstacles": [
+        "architecture",
+        "storage_stack"
+      ]
+    },
+    "around": {
+      "length_m": 5.1,
+      "stations": 257,
+      "obstacles": []
+    },
+    "visible_door_points_of_45": [
+      25,
+      45,
+      45,
+      45,
+      45
+    ]
+  }
+}
