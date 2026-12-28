@@ -1,7 +1,7 @@
-# RUA-G1：HoloAgent 感知、定位、导航与语音接入任务书
+# RUA-G1：HoloAgent 感知、定位、导航、任务与语音接入任务书
 
 **执行对象：** `Agn4869/RUA-G1`，交给 Codex 开发。  
-**目标：** 在不影响现有 G1 真机部署的前提下，复用 HoloAgent-0 已公开的 ROS 2 Humble 导航栈，实现“看见环境 → 知道自己在哪里 → 规划路径 → 安全行走 → 确认到达 → 反馈 Agent”，并在现有可视化上位机实现流式语音、实时任务追加、打断和重新规划。语义地图后置。暂不训练 S1，不改 HoloMotion，不另建项目仓库。
+**目标：** 在不影响现有 G1 真机部署的前提下，复用 HoloAgent-0 已公开的 ROS 2 Humble 导航栈，实现“看见环境 → 知道自己在哪里 → 规划路径 → 安全行走 → 确认到达 → 反馈 Agent”，并在现有可视化上位机实现流式语音、实时任务追加、打断和重新规划。同时补齐通用目标识别/三维定位、任务图校验、技能工具链、传感器录制及地图编辑；语义地图待基础定位可靠后再接。暂不训练 S1，不改 HoloMotion，不另建项目仓库。
 
 ## 0. 不可破坏的现有系统（最高优先级）
 
@@ -62,7 +62,11 @@ RUA-G1 现有 Lab / IsolatedLoco / Unitree SDK2 原厂运控
 | `robots/unitree/config/nav_params.yaml`、`nav_bringup/param/g1.yaml` | Nav2 参数参考；明确实际选用哪套，不混用 |
 | `agentic_robot/core/src/navigation/` | 优先复用相对目标及导航编排逻辑；使用标准 NavigateToPose Action 可靠反馈 |
 | `robots/unitree/src/g1_move/src/{getvel,pubvel}.cpp` | 只参考 cmd_vel → LocoClient 的接口和约束；严禁启动第二套写入器 |
-| `agentic_robot/core/src/perception/`、`agentic_robot/fsr_vln/` | 后置阶段复用视觉感知、语义地图，不复制整套 Agent |
+| `agentic_robot/core/src/perception/`、`agentic_robot/fsr_vln/` | P0 并行接入 YOLO-E 和 3D 检测；后置复用 FSR-VLN 语义地图，见第 8 节 |
+| `agentic_robot/agentOS/sandbox_test/long_horizon_text_runner.py` | 复用 DAG 校验/拓扑推进逻辑，接现有 TaskManager，不使用其独立执行器 |
+| `agentic_robot/agentOS/holoagent_skills/` | 复用 SKILL.md 规范、生成/校验/查看工具，保留本地技能库 |
+| `scripts/recording/` | 复用 MCAP 数据录制脚本，适配 D435i 和 MID-360 |
+| `agentic_robot/tools/pocket2_toolbox/pocket2_locnav_pipeline/`、`agentic_robot/tools/map_editor_gui/` | 复用地图投影/处理/编辑工具，修正未知栅格处理，见 8.4 |
 | `agentic_robot/services/src/robot_bridge/` | HTTP/ROS 契约参考；已有 RUA HTTP，非必要不启动第二个桥 |
 | `agentic_robot/chatbot/g1/` | 可选复用语音设备、流式 ASR/TTS 和 ROS 文本桥，不接管任务编排 |
 
@@ -180,7 +184,7 @@ P3 验收：先仅只读显示和仿真导航；单测/故障注入覆盖拒绝�
 
 ### 7.3 TaskManager：真正的连续交互，而不是多开 Agent
 
-为每个设备/会话提供唯一任务执行所有者。建议新增 `client/desk/task_manager.py`（纯 Python、独立单测），尽量复用现有 Permit、run_turn、request_id、steps、线程和任务日志。不要引入另一个 Agent 框架或分布式调度系统。TaskManager 只负责输入仲裁、任务队列、计划版本、生命周期和回执，不生成低层关节轨迹。
+为每个设备/会话提供唯一任务执行所有者。建议新增 `client/desk/task_manager.py`（纯 Python、独立单测），尽量复用现有 Permit、run_turn、request_id、steps、线程和任务日志。不要引入另一个 Agent 框架或分布式调度系统。TaskManager 只负责输入仲裁、任务队列、计划版本、生命周期和回执，不生成低层关节轨迹。任务 DAG 的结构校验、依赖闭包和 ready set 优先抽取 HoloAgent 已有实现，具体要求见 8.2；不要再实现第二套任务框架。
 
 建议契约（字段名可按现有风格调整）：
 
@@ -257,24 +261,115 @@ ActionEvent(task_id, plan_revision, action_id, observation_id, status, receipt)
 
 P4a 最终交付：复用的上游音频模块/版本与最小适配差异、现有上位机改动、TaskManager 及契约、语音测试配置模板、任务队列和打断单测/集成测试、仿真演示、技术说明。**需真正跑通上位机内流程，不做只有 UI 没有后台功能的假演示；默认不改变真机控制能力。**
 
-## 8. P4b：语义地图与增强视觉（后置、可选）
+## 8. 增量复用任务：通用感知、任务图、技能、采集与地图工具
 
-保留现有 `agent/rgbd.py` 的真实米制深度点测，先测量 0.5/1/2 m 标定目标误差、空洞率、RGB-D 重投影误差。复用 RealSense 空间、时间等官方滤波，保留 raw depth/validity mask，区分显示修补与物理测量。需要开放词汇检测和三维对象语义地图时，核对 HoloAgent `core/src/perception` 与 `fsr_vln` 的 OVO-Mapping 配置、可获取模型资产、输入 RGB-D/相机位姿和模型许可，尽量使用其代码。先实现目标识别与 map 坐标挂接，复用 FSR-VLN 语义检索；地图坐标和时戳不可靠就不写记忆。暂不训练 HoloNav-0 或自研 VLM；模型未提供时如实列阻塞。
+**本节是针对 RUA-G1 现有代码与 HoloAgent-0 实际源码的补充审查，属于必读执行任务，不是重新搭建 HoloAgent。** 下文所有上游路径相对于仓库 [HorizonRobotics/HoloAgent@4a050fb](https://github.com/HorizonRobotics/HoloAgent/tree/4a050fbfc0befd11ad8bc3da9b6361cbe9dbc272)，保留第 0 节全部安全限制。RUA 路径是已审查基线，Codex 启动时再核对现场/当前 main。
+
+### 8.0 复用边界与实现顺序
+
+| 任务 | 优先级 / 前置条件 | 保留 RUA 现有能力 |
+|---|---|---|
+| YOLO-E + RGB-D 3D 目标检测 | P0 并行，先离线照片/真实录制数据 | agent/rgbd.py、perception.py、live_vision.py、scene_tool.py、spatial.py |
+| DAG 任务图与虚拟校验 | P0 并行，随 7.3 TaskManager | live_agent.py、Desk inference、Permit、执行与审计 |
+| 传感器录制与回放诊断 | P0，与第 3 节合并 | g1_measured.py、g1_lidar.py、现有采集所有权 |
+| PCD/栅格地图与编辑器 | P1，随 SLAM 建图 | 现有 Desk、导航只读接口 |
+| 技能规范与校验 | P1，并行 | skill_catalog.py、office_intent.py、office_guide.py、office_policy.py、office_feedback.py |
+| FSR-VLN 语义空间记忆 | P4b，可靠地图/位姿和 RGB-D 之后 | 现有场景记忆、导航目标契约 |
+| 多机器人调度 | P2 需求池，不进入本期实现 | 单机器人唯一控制所有者 |
+
+优先使用上游原包、函数、工具脚本或窄范围提取；只为数据协议、相机/坐标、依赖环境和现有安全/权限接口作适配。新增代码前检查 RUA 已有实现。每个模块提交 upstream URL、commit SHA、源码相对路径、license/权重授权、复用方式、最小补丁 diff 和新增文件清单；说明无法复用的具体原因。禁止复制整套 AgentOS、另建第二个 UI 或第二套真机服务。模块和候选 worker 默认关闭，无凭据或模型时如实标记 unavailable；仿真/mock/录制/真机只读在 UI 和报告中明确区分。
+
+### 8.1 P0-A：复用 YOLO-E 开放词汇识别与 RGB-D 三维定位
+
+当前 `agent/live_vision.py` 的 candidates 有颜色/特定物体假设，`agent/perception.py`、`agent/spatial.py` 有桌面、可乐等任务几何；`agent/rgbd.py` 已有米制深度、内参/反投影、混合表面和深度空洞拒绝，`agent/scene_tool.py` 已有独立候选证据。不要删除这些成熟的测量/验证链路。
+
+直接复用：
+
+| HoloAgent 源码 | 接入方法 |
+|---|---|
+| `agentic_robot/core/src/perception/perception/detectors/yoloe_detector.py` | 复用 Yoloe2DDetector / process_image / set_text_prompts / set_visual_prompts，输出类别、置信度、bbox、mask |
+| `agentic_robot/core/src/perception/config/config.yaml` | 采用 yoloe-11l-seg-pf.pt（prompt-free）与 yoloe-11l-seg.pt（指定类别）；核查真实权重获取及许可，不伪造权重 |
+| `agentic_robot/core/src/perception/perception/modules/detection_3d.py` | 复用 Detection3DModule.process_detections 的掩码深度提取、反投影、离群点滤波、中心与包围盒算法；把 ROS 发布与核心计算隔离 |
+| `agentic_robot/core/src/perception/perception/__init__.py` | 参考 G1PerceptionNode 的数据接口和可视化；只运行读传感器的模块，不要求引入 ROS/Redis 整套依赖 |
+
+建议增加薄适配器（如 `agent/vision_adapter.py`，名称按仓库实际风格），模型先在 Windows/WSL 的独立 uv/venv GPU worker 推理；Orin 保持原 RGB-D 采集/控制，验证 arm64 性能后再决定部署位置。上位机现有视频画面叠加 mask/bbox、类别、有效深度、三维位置、置信度及观测时间。GPU worker 不持有机器人控制凭据。优先本机直接调用或沿用现有 worker/IPC 模式；上游 Redis pickle 协议不用于不可信来源或暴露网络，不必部署 Redis。
+
+关键契约（沿用现有 Observation/Frame 结构，必要时补字段）：
+- FrameBundle：唯一 frame_id、RGB/depth 对应采集时戳、相机 K、对齐分辨率与深度单位、camera frame、同一观测时间的 TF/pose、有效深度掩码。
+- ObjectObservation：source_frame_id、检测类别/score/bbox/mask、有效点数和深度统计、center_xyz/bounds、坐标系、测量状态/拒绝原因；map 位姿不可验证时只输出相机坐标，不输出伪造世界位姿。
+- **修复异步 RGB-D 错配风险：** 上游异步 GPU 回调会读取 latest depth；必须绑定提交识别时的原始配对 depth/K/pose。超时、相机挪动、帧号不一致、对齐/时钟异常时拒绝三维输出，而不是用新帧替换旧帧。使用有界缓存、丢弃过期回包。
+- 将上游 ZED topic、内参及 frame 替换为实际 D435i/现有 RealSense 数据；不照搬 ZED 外参。保留原始深度与滤波后的独立有效性标记。对于反光、透明或空洞表面，不能把填补值、2D 框中心或模型臆测当作精准物理坐标。
+- 输出的是检测目标位置和粗略三维尺寸，不是可靠 6D 抓取姿态/接触力，不允许直接生成机械动作。继续走 RUA 现有 scene_tool / Permit / 真实反馈验证；保留原有颜色检测为标注清楚的可选回退，不让其覆盖已确认观测。
+
+验收：至少用真实录制或公开 RGB-D 图像验证不同类别、遮挡、背景干扰、动态相机帧错配、深度空洞/掉线和坐标转换；用已知 0.5/1/2 m 距离目标报告误差/无效比例；记录模型来源、设备、推理延时 p50/p95 和 2D/3D 成功/拒绝率。无独立真值不声称绝对精度；没有真实模型就保留阻塞，而不是只画假检测框。默认只读。
+
+### 8.2 P0-B：复用 DAG 长任务校验，接第 7 节 TaskManager
+
+参考 `agentic_robot/agentOS/sandbox_test/long_horizon_text_runner.py`，优先抽取或包装以下已实现方法：
+- `_validate_and_normalize_dag`、`_has_cycle`：检查节点 schema、重复 ID、未知/自依赖、循环。
+- `_build_dependency_closure`、`virtual_validate`：依赖闭包、拓扑推进、同 robot_id 串行资源冲突校验、ready nodes 与不可推进检测。
+- 上游 dag_plan.yaml、virtual_validation.yaml、execution_result.yaml 的结构只参考，记录继续用 `agent/run_audit.py`、Desk history/执行面板；不新建另一套日志系统。
+- `agentic_robot/agentOS/holoagent_skills/skills/workflow/SKILL.md`：参考目标、适用范围、前提、成功条件、终止条件等任务定义。
+
+接入 RUA 第 7.3 节现有计划版本/取消状态机：使用 RUA 当前 tool registry、skill_catalog、office_policy.Permit 和上下文；去掉上游固定 robot ID/skill allowlist/示例目标/独立 LLM 客户端/HTTP 执行逻辑。DAG 每节点关联 task_id、action_id、robot_id、depends_on、skill_id、参数、状态及实际回执、plan_revision。将 DAG 转为现有 steps 的只读展示；已完成节点和回执保持不可变。用户追加/修改后仅重验受影响的未执行子图，保留活跃节点安全边界，重验权限与依赖；取消后阻止新节点发出，等既有停止确认。失败、未知、取消的前驱不自动视为成功；对同一设备最多一个运动任务。若上游方法引用硬编码执行器或文件/网络 I/O，最小化拆出纯计算函数并注明差异。
+
+**virtual_validate 是流程结构检查，不是物理仿真、路径避障或授权证明。** 禁止复用 LongHorizonTextRunner.execute、_execute_single_node、_call_robot_navigation、_call_robot_arm 直接向实机发请求；唯一动作入口仍为原 RUA runner，经 Permit、已有 HTTP/SDK 和任务互锁，保留 office_feedback 的真实视觉/运动回执验证。禁止将工具调用返回成功当成物理任务成功。
+
+验收：顺序 DAG、跨节点依赖、重复/不存在 ID、环路、单机器人并发资源冲突、失败前驱、执行中追加“完成后再 B”、修改未执行节点、取消、旧 revision 回包、断线重连，均有不接机器的确定性测试。工作台可视化依赖图/当前节点/blocked 原因及真实回执，复用现有 execution_panel，不另做上位机。动态追加/停止不是 HoloAgent 现成能力，需通过第 7 节薄调度实现并验收。
+
+### 8.3 P0-C：复用传感器采集与回放工具，解决深度/雷达质量问题
+
+直接参考仓库根目录 `scripts/recording/`：
+- `record_all_sensors_forslam.sh`：MCAP rosbag2 多传感器录制。
+- `record_for_lidarcam_calib.sh`：雷达与相机标定数据。
+- `record_for_imu_calib.sh`：IMU 静态录制，供噪声/Allan 分析。
+- `record_for_memory_update.sh`：语义地图增量所需观测录制。
+
+重用 ros2 bag record --storage mcap 和话题组织方式，仅替换 ZED 话题为已验证 D435i/MID-360/实际机器人状态、TF/TF_static、camera_info 及时间戳；rosbag2 依赖不满足时记录阻塞。录制脚本不是自动标定算法，标定需按第 3 节独立核验。如果 DDS 只有 XYZ，不能构造虚假逐点时间。只订阅现有读端，不重复启动相机或 SDK 控制节点，不改变 DDS 网卡或现场雷达配置。
+
+在已有上位机的传感器/诊断页增加只读频率、帧间延迟、RGB-D 时间差、有效深度占比、点云数量、掉帧、时间/坐标系质量、录制/停止录制和离线回放标识。录制需手动授权与明确本地存储路径，设置时长/容量限制、防磁盘耗尽；播放只能进入隔离回放 namespace（不能重放实机控制话题）；原始现场 bag 与地图等大数据留在本机 Git 忽略目录。关联旧有 run_audit 的 observation_id/任务事件，便于找出“看错、定位错、规划错、执行失败”，不要重复实现审计。验收：录制与回放话题清单、实际 stamp/frame_id/type/rate 和缺失数据报告；模拟数据需明确标记。原服务运行不受采集或录制故障影响。
+
+### 8.4 P1-A：直接复用地图生成与编辑工具
+
+- `agentic_robot/tools/pocket2_toolbox/pocket2_locnav_pipeline/grid_map_gen.py`（PCD/PLY、旋转、Z 高度滤波、离群点滤波、pointcloud_to_gridmap、save_pgm、save_yaml），配套 `config_grid_map.json`、`pcd2pcd.py`、`pcd2ply.py`。沿用其 CLI/配置和转换算法，将绝对路径改为可配置、本地私有目录；Pocket2 的专用 keyframe/pose 格式不能盲拷。
+- `agentic_robot/tools/map_editor_gui/get_xyr.py`：复用 load_map、pixel_to_map_coords、map_to_pixel_coords、航向计算和目标点保存；移植为现有 Desk 地图面板或可选只读工具，不新增第二套控制 UI。
+
+**已定位的地图安全缺陷：** 上游 grid_map_gen 的栅格初始化为 -1 unknown，但 save_pgm 把 unknown 与 free 都编码为 255。投影 PCD 也不能据此证明无点区域可通行。必须保留三态语义，按实际 Nav2 map_server 的 trinary/阈值配置编码并做 round-trip 单测（例如 occupied 0、observed free 254、unknown 205；以解码测试结果为准）。未观测空间保留 unknown；只有具备可验证的传感器射线/自由空间证据或现场审核才标为 free，不自研 SLAM，优先复用已有地图导出/occupancy 生成器。未得到可靠 free 时，仅作候选地图可视化。保持地图 origin、resolution、Y 轴翻转、旋转与 TF 一致；未知区不得默认可通行。
+
+验收：已知 occupied/free/unknown 栅格往返一致；测试非零 origin/不同分辨率、已知坐标和 yaw 的像素往返；无效地图、未知区/家具内目标拒绝导航。编辑保存独立候选地图与命名点，不覆盖原地图，不从地图点击直接触发实机运动，必须由现有导航计划/授权入口处理。
+
+### 8.5 P1-B：复用 HoloAgent 技能编写、校验规范，不替换 RUA 技能库
+
+`agentic_robot/agentOS/holoagent_skills/`：
+- `skills/{arm-skill,rel-move-skill,robot-service,sem-nav-skill,workflow}/`：参考 SKILL.md、README.md、assets、scripts 的组织。
+- `scripts/create_skill.py`、`validate_skills.py`、`list_skills.py`、`show_skill.py`：复用创建模板、校验及索引工具。
+
+RUA 已有 `client/desk/skill_catalog.py` 的 load_combo/decode_combo/catalog、技能可用状态和组合技能；`office_intent.py` / `office_guide.py` 已有工具暴露与场景校验；`office_policy.py` 管权限、`office_feedback.py` 管执行证据。以现有 catalog 为唯一执行注册表，从受信任 SKILL.md 元数据提取技能说明、参数 schema、适用条件、前提、成功判据、终止条件和依赖信息，映射/校验现有 JSON 技能数据；先用步行/转向/观察/命名点等已有技能生成模板，不虚构机器人已经掌握抓取/搬运能力。技能描述、示例、assets 和 scripts 均为输入数据，不能自动执行外部脚本或提升权限；上游 arm/relative move/robot-service 示例只参考契约。任何新增可执行技能都必须显式注册、能力检查和现有 Permit 审查。验收：已有组合技能无回归；缺字段/重复名称/未知工具/不可用技能/越权技能被拒绝；UI 一致展示已掌握、执行中、暂不可用、未接入和原因。
+
+### 8.6 P4b：复用 FSR-VLN 语义地图与空间查询（可靠定位后）
+
+复用 `agentic_robot/fsr_vln/`（`api.py` 的 FsrVlnClient.query、QueryTarget、QueryResult、query_goal_centers）及其 README 的 OVO-Mapping/HMSG 建图/查询流程。`agentic_robot/core/src/navigation/semantic_goal/semantic_goal/semantic_goal_node.py` 复用查询语义、floor/room/object 及 map center 解析，不直接启动其运动目标发布者。先用上游公开样例或已有授权录制数据验证地图构建和查询；后适配 D435i 的 RGB-D+内参+采集时刻的 map pose 输入，检查模型资产、权重许可、依赖与 uv/venv 兼容，不采用 Anaconda、不用假模型补齐缺失权重。语义地图构建先离线/增量可控，不声称现成实时在线建图。
+
+连接 RUA 现有场景/视觉结果和导航技能，保存可追溯的 object_id/room_id、类别、来源时间、map frame、中心/范围、置信度与过期状态。查询“冰箱在哪”“去有水的桌子”返回候选及证据，关联当前地图版本；不可定位、歧义、多目标、已移动、旧地图或时戳失效时请求重新观察/澄清，不覆盖原有可信记忆。**物体中心不是行走目标：** 由 Nav2 已有规划能力在物体附近选择可达、已观测 free、距离合理的站位及朝向，做路径/碰撞、定位质量检查；仍须现有授权。地图 UI 展示语义目标、查询证据、候选站位、规划路径和真实到达回执。验收：以有标注的样例测试语义查找、歧义/不存在/过期目标、地图版本变化和目标在障碍物内部时的拒绝；记录 query 时延与命中情况，不把语义匹配当作抓取/到达成功。
+
+### 8.7 多机器人：暂不实现
+
+HoloAgent 的 multi_robot_ctl 服务和 DAG 可作为后续多设备复用来源（参考 `agentic_robot/services/src/multi_robot_ctl/`）。当前一台 G1 不需要再部署多机器人服务、Agent 通信中间件或共享控制中心；接口可保留 robot_id，未来有实物需求再独立审查多机授权、并发与安全隔离。
 
 ## 9. 交付、证据与执行顺序
 
 | 优先级 | 必须交付 |
 |---|---|
-| P0 | 基线回归、上游锁定、独立构建、只读传感器诊断、阻塞报告 |
-| P1 | FAST-LIVO2 回放、建图、重定位、地图及质量报告 |
+| P0 | 基线回归、上游锁定、独立构建、只读传感器诊断；并行复用 YOLO-E / 3D 检测（8.1）、DAG 校验（8.2）、录制/回放工具（8.3）；阻塞报告 |
+| P1 | FAST-LIVO2 回放、建图、重定位、地图及质量报告；地图生成/编辑（8.4）、技能格式/校验适配（8.5） |
 | P2 | Nav2 仿真/回放、速度 dry-run、路径和避障/失效测试 |
 | P3 | 现有 API/工作台导航接入、控制权限/安全 mock 测试、候选部署说明；不动真机 |
 | P4a（与 P0-P3 并行） | 实时语音 I/O、现有上位机任务队列、追加/修改/打断、连续上下文与安全停止；先仿真 |
-| P4b（后置可选） | FSR-VLN、增强视觉与语义地图 |
+| P4b（后置） | FSR-VLN 语义地图/查询与可达目标验证（8.6）；受模型许可、资产及定位质量约束 |
 
 每阶段记录 upstream SHA、RUA SHA、实际命令/输出、硬件或数据来源、测试类型（单测/仿真/回放/真机只读/实机动作）、未完成与原因。优先保存精简的 Markdown/JSON 指标、复现脚本和测试，不提交现场大数据。具体真机精度、避障性能与控制参数在有独立位置/距离真值和现场授权时验收；建议静止 60 秒、已知距离、直线往返及重定位多次对照，报告均值/最大/失败次数，而非用算法自身位姿当真值。
 
-最终交付：独立分支上的小范围适配代码、上游依赖 lock/安装说明、参数模板、隔离候选构建、回归测试及 DEMO 操作手册、风险与现场验收 checklist、变更清单。**不做新 SLAM/Nav2 算法、不替换既有真机控制；不强推 main、不自动部署。** 如现场硬件或依赖不具备，交付已真正运行的阶段及明确阻塞，禁止用假数据、假模型、未测试接口冒充完成。推送按用户授权处理。
+最终交付：独立分支上的小范围适配代码、逐模块 upstream SHA/源文件/许可证/复用差异清单、上游依赖 lock/安装说明、参数模板、隔离候选构建、回归测试及 DEMO 操作手册、风险与现场验收 checklist、变更清单。逐模块给出可复现的真实运行证据与未完成原因；既有真机控制及默认配置的 diff 应为空，必须改现有接口时先说明最小必要改动并取得确认。**不做新 SLAM/Nav2 算法、不替换既有真机控制；不强推 main、不自动部署。** 如现场硬件或依赖不具备，交付已真正运行的阶段及明确阻塞，禁止用假数据、假模型、未测试接口冒充完成。推送按用户授权处理。
 
 ### 上游参考
 
