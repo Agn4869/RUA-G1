@@ -95,10 +95,10 @@ class Shell(QWidget):
         self.retry = button(top, "重连仿真", self.start)
         self.retry.hide()
         self.nav = []
-        for i, text in enumerate(["Robot Agent", "关节调试", "连接与设置", "执行记录", "Skydive"]):
+        for i, text in enumerate(["Robot Agent", "关节调试", "连接与设置", "执行记录", "Skydive", "地图与导航"]):
             b = button(top, text, lambda _, i=i: self.route(i), "nav")
             b.setCheckable(True)
-            decorate(b, ("cube", "joint", "link", "history", "skydive")[i])
+            decorate(b, ("cube", "joint", "link", "history", "skydive", "map")[i])
             self.nav.append(b)
         top.addWidget(self.status, 2)
         from pin import add_pin
@@ -218,6 +218,8 @@ class Shell(QWidget):
         foot.addWidget(self.chat)
         depth(self.chat)
         lay.addLayout(foot)
+        from client.agent_walk import AgentWalk
+        self.agent_walk=AgentWalk(self)
         self.section = 0
         self.skills = False
         self.route(0)
@@ -314,6 +316,7 @@ class Shell(QWidget):
             return
         if self.drawer.isVisible():
             self.showHistory()
+        self.agent_walk.cancel()
         self.section = n
         self.fit_joint_page()
         self.skillTab.setVisible(not live)
@@ -350,6 +353,14 @@ class Shell(QWidget):
         elif n == 4:
             self.skydive.refresh(live)
             page = self.skydive
+        elif n == 5:
+            if not hasattr(self, "map_page"):
+                from client.map_page import MapPage
+                self.map_page = MapPage(self)
+                self.map_slot = QWidget()
+                self.content.addWidget(self.map_slot)
+                self.layout().insertWidget(self.layout().indexOf(self.work)+1, self.map_page, 1)
+            page = self.map_slot
         elif live:
             if n == 1:
                 r.visual_tabs.setCurrentIndex(0)
@@ -361,6 +372,12 @@ class Shell(QWidget):
             if self.sim.session and self.sim.joints.isChecked():
                 self.sim.joints.setChecked(False)
             self.sim.skills.setChecked(self.skills)
+        self.chat.setVisible(n != 5)
+        if self.agent_walk.view:
+            self.agent_walk.view.hide()
+        self.work.setVisible(n != 5)
+        if hasattr(self, "map_page"):
+            self.map_page.setVisible(n == 5)
         self.content.setCurrentWidget(page)
         self.content.setMinimumHeight(760 if n==1 else 690 if n==2 else 610)
         self.work.verticalScrollBar().setValue(0)
@@ -370,7 +387,7 @@ class Shell(QWidget):
         live = self.pages.currentIndex() == 1
         r = self.real
         enabled = r.model_policy if live else (self.agent.model_config is not None
-                  if self.content.currentWidget() is self.agent else getattr(self.sim,"model_on",False))
+                  if self.agent_walk.agent_page() else getattr(self.sim,"model_on",False))
         self.ai.setText(
             "AI · 开" if enabled else "AI · 关"
         )
@@ -414,6 +431,9 @@ class Shell(QWidget):
         r.tiles.activate(preview and live)
 
     def emergency(self):
+        if hasattr(self, "map_page"):
+            self.map_page.close_trial()
+        self.agent_walk.cancel()
         if self.pages.currentIndex() == 1:
             if self.real.halt.isEnabled():
                 self.real.stop()
@@ -424,6 +444,7 @@ class Shell(QWidget):
             self.status.setText("抓取暂停 · 仿真短步停止请求")
 
     def aiToggle(self):
+        self.agent_walk.invalidate()
         if self.pages.currentIndex() == 1:
             import ai_settings
             r = self.real
@@ -444,7 +465,7 @@ class Shell(QWidget):
                 r.policy_config = cfg
             self.refreshHeader()
             return
-        if self.pages.currentIndex() == 0 and self.content.currentWidget() is self.agent:
+        if self.pages.currentIndex() == 0 and self.agent_walk.agent_page():
             import ai_settings
             if self.agent.model_config is not None:
                 self.agent.set_model(None)
@@ -585,6 +606,10 @@ class Shell(QWidget):
         live = self.pages.currentIndex() == 1
         h = self.real_history if live else self.sim.history
         self.entry.clear()
+        if ("前" in text and not re.search("SLAM|地图|点云|栅格",text,re.I)
+                and self.agent_walk.ask_front(text)):
+            return
+        if not live and self.agent_walk.submit(text):return
         angle = JOINT_DRAFT.fullmatch(text)
         if live:
             r = self.real
@@ -744,6 +769,11 @@ class Shell(QWidget):
             b.setChecked(i == current)
         if n == current:
             return
+        self.agent_walk.invalidate()
+        if self.agent_walk.active:
+            self.agent_walk.cancel()
+            self.status.setText("等待仿真停步后再切换")
+            return
         if self.real.running or self.sim.blocked():
             self.status.setText("请先停止当前操作，等待回执")
             return
@@ -773,6 +803,8 @@ class Shell(QWidget):
         self.route(0)
 
     def closeEvent(self, event):
+        if hasattr(self, "map_page"):
+            self.map_page.close_trial()
         if self.real.running:
             self.real.stop()
             self.status.setText("正在请求停止，请等回执后关闭")
@@ -781,6 +813,7 @@ class Shell(QWidget):
         if not self.sim.close():
             event.ignore()
             return
+        self.agent_walk.close()
         self.agent.shutdown()
         self.closing = True
         self.timer.stop()

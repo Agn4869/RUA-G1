@@ -112,6 +112,7 @@ PATHS = {
     "minimize": "M5 12h14",
     "maximize": "M6 6h12v12H6z",
     "close": "M6 6l12 12 M18 6L6 18",
+    "map": "M3 5l6-2 6 2 6-2v16l-6 2-6-2  -6 2z M9 3v16 M15 5v16",
     "skydive": "M12 2v5 M12 17v5 M2 12h5 M17 12h5 M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0",
 }
 

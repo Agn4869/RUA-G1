@@ -381,6 +381,7 @@ def make_loco():
 def _loco_worker(channel, brake, cancelled, domain, interface, factory):
     """Only this child owns locomotion DDS. Never subscribe to LowState here."""
     import threading
+    offline = factory is not None and getattr(factory, "simulation_only", False) is True
     if factory is None:
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize
         ChannelFactoryInitialize(domain, interface)
@@ -388,6 +389,16 @@ def _loco_worker(channel, brake, cancelled, domain, interface, factory):
     driver = factory()
     reader = factory()
     reader.SetTimeout(LOCO_RPC_TIMEOUT)
+
+    # Continuous leases are deliberately unavailable on the production DDS lane.
+    lease = [None]
+    def watchdog():
+        while not cancelled.wait(.015):
+            expiry = lease[0]
+            if expiry is not None and time.monotonic() >= expiry:
+                cancelled.set()
+                stop_loco(driver)
+                return
 
     def serve(pipe, stop_only):
         while True:
@@ -400,9 +411,27 @@ def _loco_worker(channel, brake, cancelled, domain, interface, factory):
             try:
                 if stop_only:
                     stop_loco(driver)
+                    if offline and lease[0] is not None:
+                        require(driver.applied == (0.,0.), "WALK_STOP_FAILED")
                     result = 0
                 elif method == "fsm":
                     result = reader.GetFsmId()
+                elif method == "stream" and offline:
+                    vx, yaw = args
+                    require(number(vx) and number(yaw) and 0 <= vx <= .25
+                            and abs(yaw) <= .35 and not (vx and yaw), "WALK_LIMIT")
+                    require(not cancelled.is_set() and time.monotonic()<deadline,"WALK_CANCELLED")
+                    code,fid = reader.GetFsmId()
+                    require(code==0 and fid==501,"WALK_FSM")
+                    require(not cancelled.is_set() and time.monotonic()<deadline,"WALK_CANCELLED")
+                    lease[0] = deadline + .15
+                    result = driver.SetVelocity(vx,0.,yaw,.25)
+                    if cancelled.is_set() or time.monotonic() >= lease[0] or result != 0:
+                        cancelled.set()
+                        stop_loco(driver)
+                        raise ValueError("STREAM_FAILED")
+                    require(driver.applied == (vx,yaw), "STREAM_FEEDBACK")
+                    result = driver.applied
                 elif method == "pulse":
                     vx, vy, yaw, duration = args
                     walk_parameters(dict(vx=vx,vy=vy,vyaw=yaw,duration=duration))
@@ -419,8 +448,15 @@ def _loco_worker(channel, brake, cancelled, domain, interface, factory):
                 return
 
     threading.Thread(target=serve,args=(brake,True),daemon=True).start()
+    if offline:
+        threading.Thread(target=watchdog,daemon=True).start()
     channel.send((True, "ready"))
-    serve(channel,False)
+    try:
+        serve(channel,False)
+    finally:
+        if lease[0] is not None and not cancelled.is_set():
+            cancelled.set()
+            stop_loco(driver)
 
 
 class IsolatedLoco:
@@ -428,6 +464,8 @@ class IsolatedLoco:
     def __init__(self, domain, interface, factory=None):
         import multiprocessing
         import threading
+        self.offline = factory is not None and getattr(factory, "simulation_only", False) is True
+        self.stream_started = False
         ctx = multiprocessing.get_context("spawn")
         self.command, child = ctx.Pipe()
         self.brake, child_brake = ctx.Pipe()
@@ -462,11 +500,42 @@ class IsolatedLoco:
     def SetVelocity(self, vx, vy, yaw, duration):
         return self._call(self.command,"pulse",(vx,vy,yaw,duration),LOCO_PIPE_TIMEOUT)
 
+    def continuous(self, vx, yaw, *, body, arm_weight, arm_busy, heartbeat,
+                   laser_stamp, clearance, yaw_error, connected=True):
+        """Single-owner simulation session. A fault retires this worker permanently."""
+        require(self.offline, "CONTINUOUS_DISABLED")
+        try:
+            now = time.monotonic()
+            require(not self.cancelled.is_set() and connected is True, "WALK_DISCONNECTED")
+            require(number(arm_weight) and arm_weight == 0 and arm_busy is False, "ARM_NOT_RELEASED")
+            require(number(heartbeat) and 0 <= now-heartbeat < .25, "HEARTBEAT_TIMEOUT")
+            require(0 <= now-body["stamp"] < .25, "BODY_TIMEOUT")
+            guard(body, now, "walking")
+            require(number(laser_stamp) and 0 <= now-laser_stamp < .4 and
+                    number(clearance) and clearance > .35, "LASER_STOP")
+            require(number(yaw_error) and abs(yaw_error) <= .20, "YAW_STOP")
+            require(number(vx) and number(yaw) and 0 <= vx <= .25 and
+                    abs(yaw) <= .35 and not (vx and yaw), "WALK_LIMIT")
+            self.stream_started = True
+            applied = self._call(self.command,"stream",(vx,yaw),.18)
+            require(applied == (vx,yaw) and not self.cancelled.is_set(),"STREAM_FAILED")
+            return applied
+        except BaseException:
+            stop_loco(self)
+            raise
+
     def StopMove(self):
         self.cancelled.set()
         return self._call(self.brake,"stop",(),LOCO_PIPE_TIMEOUT)
 
     def close(self):
+        try:
+            if self.stream_started and not self.cancelled.is_set():
+                stop_loco(self)
+        finally:
+            self._close_pipes()
+
+    def _close_pipes(self):
         for pipe in (self.command,self.brake):
             pipe.close()
         self.worker.join(2)
