@@ -36,6 +36,28 @@ def is_grasp_preview(text):
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ConnectionStatus(QLabel):
+    """Keep the full connection message available when the window is narrow."""
+    def paintEvent(self,event):
+        from PyQt5.QtGui import QPainter,QColor
+        from PyQt5.QtCore import QRectF
+        p=QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color=self.palette().windowText().color()
+        p.setPen(Qt.NoPen)
+        halo=QColor(color)
+        halo.setAlpha(28)
+        y=self.height()/2
+        p.setBrush(halo)
+        p.drawEllipse(QRectF(3,y-7,14,14))
+        p.setBrush(color)
+        p.drawEllipse(QRectF(6,y-4,8,8))
+        p.setPen(color)
+        text=self.fontMetrics().elidedText(self.text(),Qt.ElideRight,max(0,self.width()-23))
+        p.drawText(self.rect().adjusted(23,0,0,0),Qt.AlignLeft|Qt.AlignVCenter,text)
+        p.end()
+
+
 class Shell(QWidget):
     def __init__(self, Main, profile):
         super().__init__()
@@ -61,14 +83,37 @@ class Shell(QWidget):
         banner = QFrame()
         banner.setObjectName("bar")
         top = QHBoxLayout(banner)
-        top.setContentsMargins(14, 10, 9, 10)
-        top.setSpacing(5)
+        self.toolbar=banner
+        banner.setFixedHeight(62)
+        banner.setStyleSheet("""
+            QFrame#bar {background:white;border-bottom:1px solid #dce2ec}
+            QFrame#segments {background:#eef2f7;border:0;border-radius:10px}
+            QPushButton#segment {font: bold 13px 'Microsoft YaHei UI';padding:0;border:0;border-radius:7px}
+            QPushButton#segment:hover {background:#e0e7f1}
+            QPushButton#nav {font:14px 'Microsoft YaHei UI';color:#42516a;background:transparent;
+                              border:none;border-top:3px solid transparent;border-bottom:3px solid transparent;
+                              border-radius:0;padding:0 13px}
+            QPushButton#nav:hover {background:#f5f8fc;color:#065dc2}
+            QPushButton#nav:checked {color:#0966d5;background:#f0f6ff;border-bottom:3px solid #1474e8;font-weight:bold}
+            QPushButton#quiet {padding:0;border:0;border-radius:8px}
+            QPushButton#stop {padding:0 13px;border-radius:9px;font:bold 14px 'Microsoft YaHei UI'}
+            QLabel#status {font:bold 13px 'Microsoft YaHei UI';background:transparent;border:0;padding:0;color:#68758a}
+        """)
+        top.setContentsMargins(16,0,8,1)
+        top.setSpacing(4)
+        def divider():
+            line=QFrame()
+            line.setFixedSize(1,23)
+            line.setStyleSheet("background:#dfe5ee;border:none")
+            top.addSpacing(4)
+            top.addWidget(line)
+            top.addSpacing(4)
         top.addWidget(logo())
         brand = QLabel("RUA G1")
         brand.setObjectName("brand")
         self.brand=brand
         top.addWidget(brand)
-        top.addSpacing(10)
+        divider()
         group = QFrame()
         group.setObjectName("segments")
         segments = QHBoxLayout(group)
@@ -79,18 +124,18 @@ class Shell(QWidget):
         for i, text in enumerate(["纯仿真", "真机 G1"]):
             b = button(segments, text, lambda _, i=i: self.select(i), "segment")
             b.setCheckable(True)
-            b.setFixedWidth(84)
+            b.setFixedSize(76,30)
             color=("#0669d7","#bd500a")[i]
             b.setStyleSheet("QPushButton#segment:checked{color:white;background:"+color+";font-weight:600}")
             self.tabs.append(b)
         self.tabs[0].setChecked(True)
-        group.setMinimumWidth(174)
-        self.status = QLabel("加载本机仿真")
-        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        group.setFixedSize(159,36)
+        self.status = ConnectionStatus("加载本机仿真")
+        self.status.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.status.setFixedHeight(34)
         self.status.setObjectName("status")
         self.status.setAlignment(Qt.AlignCenter)
-        self.status.setMaximumWidth(238)
-        self.status.setMinimumWidth(94)
+        self.status.setFixedWidth(135)
         top.addStretch(1)
         self.retry = button(top, "重连仿真", self.start)
         self.retry.hide()
@@ -100,11 +145,14 @@ class Shell(QWidget):
             b.setCheckable(True)
             decorate(b, ("cube", "joint", "link", "history", "skydive", "map")[i])
             self.nav.append(b)
-        top.addWidget(self.status, 2)
+            b.setFixedHeight(61)
+        top.addStretch(1)
+        top.addWidget(self.status)
         from pin import add_pin
 
         add_pin(self, top)
-        self.pin.setStyleSheet("")
+        self.pin.setStyleSheet("QPushButton#quiet:focus {border:0} QPushButton#quiet:checked {background:#e4efff}")
+        self.pin.setFixedSize(34,34)
         self.pin.setObjectName("quiet")
         self.pin.setToolTip("窗口置顶")
         self.pin.setAccessibleName("窗口置顶")
@@ -114,6 +162,8 @@ class Shell(QWidget):
         self.stopbtn = decorate(
             button(top, "急停", self.emergency, "stop"), "stop", "white"
         )
+        self.stopbtn.setFixedSize(83,36)
+        divider()
         from window_chrome import WindowChrome
 
         self.chrome = WindowChrome(self, banner, top)
@@ -156,6 +206,7 @@ class Shell(QWidget):
         self.skydive = SkydivePanel(self)
         self.content.addWidget(self.skydive)
         self.agent.on_sample = self.logs.sample
+        self.agent.move_log = self.logs
         self.work = QScrollArea()
         self.work.setStyleSheet("QScrollArea{border:0;background:transparent}")
         self.work.setWidgetResizable(True)
@@ -192,6 +243,7 @@ class Shell(QWidget):
             )
         )
         self.entry.setMaxLength(800)
+        self.entry.setToolTip("输入「手部工具」查看灵巧手指令，输入「停止双手」取消手部任务。")
         self.entry.returnPressed.connect(self.ask)
         composer.addWidget(self.entry, 1)
         self.ai = button(composer, "AI · 关", self.aiToggle)
@@ -218,6 +270,8 @@ class Shell(QWidget):
         foot.addWidget(self.chat)
         depth(self.chat)
         lay.addLayout(foot)
+        from hand_agent import HandAgent
+        self.hand_agent=HandAgent(self)
         from client.agent_walk import AgentWalk
         self.agent_walk=AgentWalk(self)
         self.section = 0
@@ -284,12 +338,12 @@ class Shell(QWidget):
         super().resizeEvent(event)
         if not hasattr(self, "nav"):
             return
-        compact = self.width() < 1320
-        self.brand.setVisible(self.width()>=1200)
+        compact = self.width() < 1450
+        self.brand.setVisible(self.width()>=1340)
         for b in self.nav:
             b.setIconSize(QtCore.QSize(0, 0) if compact else QtCore.QSize(17, 17))
-            b.setStyleSheet("QPushButton#nav{padding:7px 6px}" if compact else "")
-        self.status.setMaximumWidth(105 if compact else 238)
+            b.setStyleSheet("QPushButton#nav{padding:7px 4px}" if compact else "")
+        self.status.setFixedWidth(122 if compact else 140)
 
         if hasattr(self,"agent") and hasattr(self,"section"):
             self.fit_joint_page()
@@ -314,9 +368,10 @@ class Shell(QWidget):
             for i, b in enumerate(self.nav):
                 b.setChecked(i == self.section)
             return
+        self.agent_walk.cancel()
         if self.drawer.isVisible():
             self.showHistory()
-        self.agent_walk.cancel()
+        if n!=self.section or skills!=self.skills:self.hand_agent.cancel("切换页面")
         self.section = n
         self.fit_joint_page()
         self.skillTab.setVisible(not live)
@@ -327,7 +382,7 @@ class Shell(QWidget):
         self.skillTab.setEnabled(True)
         self.skillTab.setToolTip("仿真技能与短步遥控")
         self.back.setVisible(self.skills)
-        self.entry.setPlaceholderText("输入任务，如「把可乐罐放进果篮」，或输入「暂停」「释放」")
+        self.entry.setPlaceholderText("输入任务，如「左手闭合 30%」「双手状态」「停止左手」" if live else "仿真任务，如「前进 2 米」「左手闭合 30%」「双手状态」")
         self.ai.setEnabled(not live or "scene" not in self.real.pending)
         self.ai.setVisible(True)
         self.ai.setToolTip(
@@ -379,7 +434,7 @@ class Shell(QWidget):
         if hasattr(self, "map_page"):
             self.map_page.setVisible(n == 5)
         self.content.setCurrentWidget(page)
-        self.content.setMinimumHeight(760 if n==1 else 690 if n==2 else 610)
+        self.content.setMinimumHeight(760 if n==1 else 690 if n==2 else 550 if n==3 else 610)
         self.work.verticalScrollBar().setValue(0)
         self.refreshHeader()
 
@@ -391,32 +446,24 @@ class Shell(QWidget):
         self.ai.setText(
             "AI · 开" if enabled else "AI · 关"
         )
-        self.stopbtn.setEnabled(not live or r.halt.isEnabled())
+        self.stopbtn.setEnabled(not live or r.halt.isEnabled() or r.sdk_live.busy)
         self.stopbtn.setToolTip(
             "请求 Orin 停止并锁定，不能替代硬件急停"
             if live
             else "暂停抓取，停止仿真行走"
         )
-        self.status.setToolTip(r.banner() if live else self.status.text())
+        self.status.setToolTip(self.status.text()+("\n"+r.banner() if live else ""))
         self.ai.setStyleSheet(
             "color:#0066cf;background:#e4f0ff;border:1px solid #c5dfff;border-radius:12px;font-weight:600;"
             if enabled
             else "border-radius:12px;"
         )
-        if live:
-            if r.st.get("latched"):
-                pill = "background:#ffecea;color:#c42829;border:1px solid #f7c9c5;"
-            elif r.online:
-                pill = "background:#e6f7ee;color:#0a7349;border:1px solid #c2ebd6;"
-            elif r.active:
-                pill = "background:#fff3e0;color:#9e5200;border:1px solid #f5d8aa;"
-            else:
-                pill = ""
-        else:
-            pill = "background:#e6f7ee;color:#0a7349;border:1px solid #c2ebd6;" if self.ready else ""
-        self.status.setStyleSheet(
-            ("QLabel#status{" + pill + "}") if pill else ""
-        )
+        color=("#bf2429" if live and r.st.get("latched") else
+               "#067751" if (r.online if live else self.ready) else
+               "#ac5206" if live and r.active else "#68758a")
+        if getattr(self,"status_color",None)!=color:
+            self.status_color=color
+            self.status.setStyleSheet("QLabel#status{color:"+color+"}")
         self.sim.settings.parentWidget().hide()
         if live and self.section == 0:
             self.live_skills.picker.refresh()
@@ -427,14 +474,16 @@ class Shell(QWidget):
         elif self.section == 4:
             self.skydive.refresh(live)
         preview = self.section == 0 and not self.skills
-        self.pip.setVisible(preview and not live)
-        r.tiles.activate(preview and live)
+        self.pip.hide()
+        r.tiles.activate(preview)
 
     def emergency(self):
         if hasattr(self, "map_page"):
             self.map_page.close_trial()
         self.agent_walk.cancel()
+        self.hand_agent.cancel("急停")
         if self.pages.currentIndex() == 1:
+            if self.real.sdk_live.busy:self.real.sdk_live.halt()
             if self.real.halt.isEnabled():
                 self.real.stop()
         else:
@@ -445,6 +494,7 @@ class Shell(QWidget):
 
     def aiToggle(self):
         self.agent_walk.invalidate()
+        self.hand_agent.cancel("AI 模式切换")
         if self.pages.currentIndex() == 1:
             import ai_settings
             r = self.real
@@ -519,9 +569,14 @@ class Shell(QWidget):
         flags = [
             n
             for k, n in (("arm_enabled", "手臂"), ("hand_enabled", "手部"), ("loco_enabled","短步"))
-            if r.st.get(k)
+            if r.st.get(k) and (k!="loco_enabled" or r.walk_allowed)
         ]
-        return "、".join(flags) + "已启用" if flags else "服务只读"
+        if flags:
+            return "、".join(flags) + "已启用"
+        if r.sdk_live.frames:
+            status="锁停" if r.sdk_live.locks else "只读" if r.sdk_live.ros_mode!="control" else "在线"
+            return "整机只读 · ROS 2 手"+status
+        return "整机只读"
 
     def fill_draft(self, text):
         r = self.real
@@ -610,6 +665,12 @@ class Shell(QWidget):
                 and self.agent_walk.ask_front(text)):
             return
         if not live and self.agent_walk.submit(text):return
+        if self.hand_agent.submit(text):return
+        self.ask_general(text)
+
+    def ask_general(self,text,*,coordinated=False):
+        live = self.pages.currentIndex() == 1
+        h = self.real_history if live else self.sim.history
         angle = JOINT_DRAFT.fullmatch(text)
         if live:
             r = self.real
@@ -654,14 +715,14 @@ class Shell(QWidget):
             elif not angle and not text.startswith("预演") and not ("关节" in text or "轴" in text):
                 if any(sp.value() for sp in r.arm_spins):
                     answer = "有未处理的手动草稿，请先清零。"
-                elif r.begin_task(text):
+                elif r.begin_task(text,coordinated=coordinated):
                     self.route(0)
                     h.source = "真机 G1"
                     h.question(text)
-                    h.answer("任务已授权。正在看图规划，到位后自动复核。输入「暂停」可暂停下一步。",["尚未下发"],"Robot Agent")
+                    h.answer("臂手协同 · 每步单独确认，闭合后暂停核验。" if coordinated else "任务已授权。正在看图规划，到位后自动复核。输入「暂停」可暂停下一步。",["尚未下发"],"Robot Agent")
                     return
                 else:
-                    answer = "未启动任务。请检查连接、模型配置或控制状态。"
+                    answer = r.result.text() if coordinated else "未启动任务。请检查连接、模型配置或控制状态。"
             elif angle or text.startswith("预演"):
                 answer = self.fill_draft(text)
             elif r.online:
@@ -701,6 +762,9 @@ class Shell(QWidget):
             else:
                 answer="当前没有可释放的仿真动作"
             evidence=["仅 MuJoCo · 不连接真机"]
+        elif not self.agent.with_table and text in ("随机摆放","开始抓取","把可乐罐放进篮子","把可乐放进篮子","双手抓取可乐","把可乐罐放进果篮"):
+            answer="当前为无桌模式，请在连接与设置中选择「有桌子 · 桌面抓取」。"
+            evidence=["未执行抓取"]
         elif (self.agent.model_config is not None and self.content.currentWidget() is self.agent
               and text not in ("随机摆放","暂停","继续","急停","停止")):
             p=self.agent
@@ -774,6 +838,7 @@ class Shell(QWidget):
             self.agent_walk.cancel()
             self.status.setText("等待仿真停步后再切换")
             return
+        self.hand_agent.cancel("切换工作模式")
         if self.real.running or self.sim.blocked():
             self.status.setText("请先停止当前操作，等待回执")
             return
@@ -805,6 +870,7 @@ class Shell(QWidget):
     def closeEvent(self, event):
         if hasattr(self, "map_page"):
             self.map_page.close_trial()
+        self.hand_agent.cancel("窗口关闭")
         if self.real.running:
             self.real.stop()
             self.status.setText("正在请求停止，请等回执后关闭")

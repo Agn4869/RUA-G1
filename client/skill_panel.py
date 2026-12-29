@@ -103,6 +103,8 @@ class SkillsPanel(QFrame):
             b.setStyleSheet('QPushButton{background:white;border:1px solid #d4e2f7;border-radius:10px;color:#0066d5;font-size:14px;font-weight:600}QPushButton:hover{background:#e5f0ff}QPushButton:pressed{background:#cbe1ff}QPushButton:disabled{color:#93939c;background:#f0f0f4;border-color:transparent}' if key!='stop' else 'QPushButton{background:#d92c31;color:white;font-weight:600;border-radius:10px}QPushButton:hover{background:#c22429}QPushButton:disabled{color:#93939c;background:#f0f0f4}')
             pad.addWidget(b,row,col);self.walkButtons[key]=b
         for i in range(3):pad.setColumnStretch(i,1)
+        self.trialButton=button("连续行走 · 平地仿真",self.open_walk_trial)
+        pad.addWidget(self.trialButton,4,0,1,3)
         root.addWidget(self.walkBar)
         self.tip=label('','caption')
         self.tip.setWordWrap(True)
@@ -119,6 +121,17 @@ class SkillsPanel(QFrame):
     def hideEvent(self,e):
         self.timer.stop()
         super().hideEvent(e)
+
+    def open_walk_trial(self):
+        if self.desk.busy or self.desk.failed:
+            return
+        try:
+            from client.walk_trial import TrialDialog
+            dialog=TrialDialog(self)
+            dialog.exec_()
+            dialog.deleteLater()
+        except Exception as exc:
+            self.desk.note("无法打开行走仿真 · "+str(exc)[:100])
 
     def snapshot(self):
         d=self.desk
@@ -141,6 +154,7 @@ class SkillsPanel(QFrame):
         if not hasattr(d,'target'):return
         target,registry,st=self.snapshot()
         self.walkBar.setVisible(target=='office' and bool(registry))
+        self.trialButton.setEnabled(not d.busy and not d.failed)
         self.walkState.setText('行走中' if d.busy and d.kind=='walk' else '点按短步')
         for key,b in self.walkButtons.items():
             b.setEnabled((d.busy and d.kind=='walk') if key=='stop' else not d.busy and not d.failed and not st.get('held'))

@@ -1,4 +1,4 @@
-"""Live-only thumbnail overlays for the shared pose viewport."""
+"""Live and simulated thumbnail overlays for the shared pose viewport."""
 import time
 from PyQt5.QtCore import Qt, QEvent, QObject, QTimer
 from PyQt5.QtGui import QPixmap
@@ -16,6 +16,8 @@ class ViewTiles(QObject):
         self.panel = panel
         self.enabled = False
         self.frames = {}
+        self.sim = None
+        self.sim_key = None
         self.next_fetch = 0
         self.choice = QComboBox()
         self.choice.addItems([name for name,_,_ in self.modes])
@@ -51,6 +53,22 @@ class ViewTiles(QObject):
         self.zoom.finished.connect(lambda _: None if self.enabled else self.timer.stop())
 
     def activate(self, on):
+        sim=self.panel.twin.simulator
+        if sim is not self.sim:
+            self.sim=sim
+            self.frames.clear()
+            self.zoom.hide()
+            self.large.clear()
+            self.sim_key=None
+            for i,tile in enumerate(self.tiles):
+                tile.clear()
+                title="虚拟手机" if sim and i==3 else self.titles[i]
+                caption=tile.findChild(QLabel)
+                caption.setText(title)
+                caption.adjustSize()
+                tile.setToolTip("点击放大"+title)
+            self.zoom.setWindowTitle("仿真 · 虚拟手机" if sim else "手机第三视角")
+            self.enabled=not on
         if on == self.enabled:
             return
         self.enabled = on
@@ -90,7 +108,7 @@ class ViewTiles(QObject):
         if i!=3:
             p.view.setCurrentIndex(i)
             p.visual_tabs.setCurrentIndex(1)
-        elif p.phone.latest():
+        elif p.twin.simulator is not None or p.phone.latest():
             self.timer.start(250)
             self.zoom.show()
             self.zoom.raise_()
@@ -99,7 +117,7 @@ class ViewTiles(QObject):
             p.phone.open_panel()
 
     def ingest(self, frame):
-        if not self.enabled or not self.panel.twin.isVisible():
+        if self.panel.twin.simulator is not None or not self.enabled or not self.panel.twin.isVisible():
             return
         from lab_panel import decode_frame
         for i,key in enumerate(("rgb_jpeg","depth_f32le_m")):
@@ -112,7 +130,7 @@ class ViewTiles(QObject):
 
     def fetch(self,now):
         p = self.panel
-        if (not self.enabled or not p.twin.isVisible() or not p.online or p.running
+        if (p.twin.simulator is not None or not self.enabled or not p.twin.isVisible() or not p.online or p.running
                 or p.live_task or p.scene_sampling.is_set() or "tile" in p.pending
                 or now < self.next_fetch or not p.st.get("camera")):
             return
@@ -132,10 +150,47 @@ class ViewTiles(QObject):
         else:
             box.setText(missing)
 
+    def refresh_sim(self):
+        from agent_panel import sensor_view,pixmap
+        import numpy as np
+        panel=self.sim
+        a=panel.agent
+        if not panel.renderer or a is None:
+            return
+        key=(id(a),a.seed,a.now,a.frame_time,a.d.qpos.tobytes(),panel.canvas.revo,
+             tuple(panel.editor.openings),self.choice.currentIndex(),self.zoom.isVisible())
+        if key!=self.sim_key:
+            self.sim_key=key
+            self.frames.clear()
+            if self.tiles[3].isVisible() or self.zoom.isVisible():
+                table=panel.table_view
+                self.frames[3]=pixmap(table.frame(a,table.camera,panel.canvas.revo,panel.editor.values))
+            for i in (0,1):
+                if self.tiles[i].isVisible() and a.rgb is not None and a.depth is not None:
+                    self.frames[i]=pixmap(sensor_view(a,i==1))
+            if self.tiles[2].isVisible():
+                points,height=a.camera.scan(a.m,a.d)
+                x,y,z=points.T
+                radius=np.hypot(x,y)
+                valid=(radius>.25)&(z+height>.06)
+                def near(axis):
+                    mask=valid & (axis>.92388*radius)
+                    return f"{radius[mask].min():.2f}" if mask.any() else "—"
+                f,b,l,r=map(near,(x,-x,y,-y))
+                self.tiles[2].setText(f"\n前 {f}\n左 {l}    ↑    右 {r}\n后 {b}" if self.tiles[2].height()>=84
+                                      else f"\n前 {f}  后 {b}\n左 {l}  右 {r}")
+        for i in (0,1,3):
+            if self.tiles[i].isVisible():
+                self.show_image(self.tiles[i],self.frames.get(i),"等待仿真画面")
+        if self.zoom.isVisible():
+            self.show_image(self.large,self.frames.get(3),"等待仿真画面")
+
     def refresh(self):
         p = self.panel
         if not self.zoom.isVisible() and not (self.enabled and p.twin.isVisible()):
             return
+        if self.sim is not p.twin.simulator:return
+        if self.sim is not None:return self.refresh_sim()
         if not p.online:
             self.frames.clear()
         if self.zoom.isVisible() or self.tiles[3].isVisible():

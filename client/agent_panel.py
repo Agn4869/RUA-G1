@@ -27,6 +27,8 @@ class AgentPanel(QWidget):
     def __init__(self,real,activity):
         super().__init__()
         self.renderer = self.agent = None
+        from PyQt5.QtCore import QSettings
+        self.with_table=QSettings("RUA","G1").value("sim/scene","table")!="empty"
         self.model_config = self.loop = self.request_id = None
         self.decision.connect(self.receive_decision)
         self.progress.connect(self.report_plan)
@@ -75,18 +77,20 @@ class AgentPanel(QWidget):
         self.visual_tabs.currentChanged.connect(self.change_tab)
         self.last_scan=None
         status = card(right, "仿真状态")
-        status.parentWidget().setMinimumHeight(125)
+        status.parentWidget().setMinimumHeight(148)
         self.status_bar = QHBoxLayout()
         self.status_bar.addWidget(status.takeAt(0).widget(), 1)
         status.addLayout(self.status_bar)
         self.stage = label(self.status_bar, "等待任务", "muted")
+        btn(self.status_bar,"手机视角",lambda:self.real.tiles.open(3))
         decorate(btn(self.status_bar,"重置仿真",lambda:self.reset(self.agent.seed) if self.agent else None),"reset")
         controls=QHBoxLayout()
         status.addLayout(controls)
         label(controls,"播放速度","muted")
         controls.addWidget(self.speed)
         controls.addStretch()
-        decorate(btn(controls,"随机摆放",lambda:self.reset(secrets.randbelow(1000000))),"shuffle")
+        self.shuffle=btn(controls,"随机摆放",lambda:self.reset(secrets.randbelow(1000000)))
+        decorate(self.shuffle,"shuffle")
         self.scene_info=label(status,"正在加载 MuJoCo 场景","muted")
         self.scene_info.setWordWrap(True)
 
@@ -162,7 +166,7 @@ class AgentPanel(QWidget):
         self.twin_mode.setCurrentIndex(1 if live else 0)
         self.canvas.clear()
         self.pip.clear()
-        self.pip.show()
+        self.pip.hide()
         self.pip.setToolTip("点击查看相机与雷达")
         r.clear_frame()
         if live:
@@ -187,6 +191,11 @@ class AgentPanel(QWidget):
     def preset(self, index):
         if not self.renderer:
             return
+        if index>=3:
+            side='left' if index==3 else 'right'
+            self.cam.lookat[:]=self.agent.d.body(side+'_rubber_hand').xpos
+            self.cam.distance=.48
+            return self.orbit(-108 if index==3 else 108,-12)
         look, distance, az, el = [
             ((.235, 0, .17), 1.75, 162, -27),
             ((.21, .18, .18), 1.25, 58, -20),
@@ -199,14 +208,13 @@ class AgentPanel(QWidget):
     def render_sensors(self, a):
         mode = self.view.currentIndex()
         on_camera = self.visual_tabs.currentIndex() == 1
-        target = self.photo if on_camera else self.pip
+        if not on_camera:return
+        target = self.photo
         if mode == 2:
             if self.last_scan is None or a.now < self.last_scan or a.now-self.last_scan >= .24:
                 self.photo.raw, self.photo.mount_height = a.camera.scan(a.m, a.d)
                 self.photo.refresh(keep_pick=True)
                 self.last_scan = a.now
-            if not on_camera:
-                self.pip.setPixmap(self.photo.grab().scaled(self.pip.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         else:
             frame = sensor_view(a, mode == 1)
             target.setPixmap(pixmap(frame).scaled(target.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
@@ -224,8 +232,35 @@ class AgentPanel(QWidget):
         if not self.renderer:
             QTimer.singleShot(0, self.load)
 
-    def load(self):
-        if self.renderer or not self.isVisible():
+    def change_scene(self,with_table):
+        if self.with_table==with_table:
+            return True
+        if self.timer.isActive():
+            return False
+        if self.agent and (self.agent.now or self.loop):
+            from PyQt5.QtWidgets import QMessageBox
+            if QMessageBox.question(self,"切换仿真场景","切换会重置当前仿真姿态和任务，是否继续？",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                return False
+        from PyQt5.QtCore import QSettings
+        self.shutdown()
+        self.with_table=with_table
+        QSettings("RUA","G1").setValue("sim/scene","table" if with_table else "empty")
+        self.last_scan=self.last_stage=None
+        self.manual=False
+        self.editor.plan=None
+        self.editor.zero_arm()
+        self.editor.values.clear()
+        self.editor.openings[:]=[100,100]
+        self.editor.sync_hand()
+        self.real.tiles.sim_key=None
+        if self.canvas.simulator is self:
+            self.photo.clear_cloud()
+            self.canvas.last_pose=None
+        return True
+
+    def load(self,background=False):
+        if self.renderer or (not background and not self.isVisible()):
             return
         try:
             robot = str(ROOT / "sim")
@@ -237,14 +272,16 @@ class AgentPanel(QWidget):
             self.names = STAGES
             import idle_pose
             self.measured_start=idle_pose.load()
-            self.agent = Agent(seed=secrets.randbelow(1000000),initial=self.measured_start)
+            self.agent = Agent(seed=secrets.randbelow(1000000),initial=self.measured_start,with_table=self.with_table)
             self.cam = mj.MjvCamera()
             self.cam.lookat[:] = [0.235, 0, 0.17]
             self.cam.distance = 1.75
             self.options = mj.MjvOption()
             self.options.geomgroup[3] = 0
             self.ghost=mj.MjData(self.agent.m)
-            self.renderer = mj.Renderer(self.agent.m, 640, 1088)
+            from revo_visual import TableView
+            self.table_view=TableView(self.agent)
+            self.renderer=self.table_view.renderer
             self.orbit(162, -27)
         except Exception as exc:
             self.stage.setText("加载失败")
@@ -392,6 +429,7 @@ class AgentPanel(QWidget):
         self.start_manual(decision)
 
     def start_manual(self,decision):
+        if hasattr(self,"move_log"):self.move_log.begin_move(self.loop)
         from shared_skills import log_check
         if decision["tool"]!="release":
             self.record("正在复核姿态","手动微调 · move_joints_delta","plan")
@@ -408,8 +446,8 @@ class AgentPanel(QWidget):
         if loop.phase=="moving":
             for _ in range(steps):
                 loop.tick()
-                if hasattr(self,"on_sample"):
-                    self.on_sample(self.agent)
+                if self.manual and hasattr(self,"move_log"):
+                    self.move_log.move_sample(loop)
                 if loop.phase!="moving":
                     break
             if self.agent.now-self.agent.frame_time>.15:
@@ -468,12 +506,17 @@ class AgentPanel(QWidget):
         if self.timer.isActive():
             self.timer.stop()
             self.request_id=None
+            if self.manual and self.loop and self.loop.phase=="moving" and hasattr(self,"move_log"):
+                self.move_log.move_sample(self.loop,paused=True)
             if self.loop and self.loop.phase=="thinking":
                 self.loop.phase="observe"
             if self.loop and self.loop.trace:
                 self.loop.trace.event("execution",status="paused")
             self.record("已暂停","已暂停 · 保留当前仿真姿态","warn")
             self.draw()
+            return
+        if not self.with_table and not (self.loop and self.loop.phase!="end"):
+            self.record("无桌模式","请在连接与设置中切换至有桌模式后再抓取。","warn")
             return
         if self.agent.collisions:
             self.record("碰撞","请先重置仿真","error")
@@ -517,8 +560,10 @@ class AgentPanel(QWidget):
         self.render_sensors(a)
         if self.visual_tabs.currentIndex() == 0:
             self.render_pose(a)
-        self.scene_info.setText(f"MuJoCo   ·   场景 {a.seed:06d}   ·   {a.now:.2f} s")
-        self.twin_hint.setText("蓝色虚影 · 纯仿真 / "+("实测起姿" if self.measured_start is not None else "仿真参考起姿") +
+        self.shuffle.setEnabled(a.with_table)
+        self.scene_info.setText(f"MuJoCo · 有桌 · 场景 {a.seed:06d} · {a.now:.2f} s" if a.with_table else
+                                f"MuJoCo · 无桌 · 自由调试 · {a.now:.2f} s")
+        self.twin_hint.setText(("纯仿真 · 有桌 / " if a.with_table else "纯仿真 · 无桌 / ")+("实测起姿" if self.measured_start is not None else "仿真参考起姿") +
                                " / 拖动旋转，滚轮缩放 · X 向前，Y 向左")
         self.draw_progress(a)
         loop=self.loop
@@ -536,42 +581,30 @@ class AgentPanel(QWidget):
             not (loop and loop.releasing and (running or loop.phase=="end" and not loop.held))))
         if self.editor.active:
             self.editor.refresh(a)
+        if not a.with_table and not running and not paused:
+            self.go.setText("无桌模式")
+            self.go.setEnabled(False)
         for button in self.nudges:
             button.setEnabled(not running and not a.collisions)
-        if not loop and a.now and self.last_stage!=a.phase:
+        if a.with_table and not loop and a.now and self.last_stage!=a.phase:
             self.last_stage=a.phase
             self.record(state,"本地策略 · "+self.names[a.phase]+("\n"+a.reason if a.reason else ""),
                         "error" if a.phase==10 else "ok" if a.phase==9 else "plan")
 
     def render_pose(self, a):
-        show = not self.editor.active and self.twin_mode.currentIndex() == 1
-        self.options.geomgroup[4] = int(show)
-        for side in ("left", "right"):
-            a.m.geom(side + "_rubber_hand_visual").rgba[3] = 0.06 if show else 1.0
-        if show:
-            for g in a.pads:
-                a.m.geom_rgba[g] = [0.05, 0.8, 0.74, 0.34]
-            for c in a.d.contact:
-                for g in c.geom:
-                    if g in a.pads:
-                        a.m.geom_rgba[g] = [1.0, 0.32, 0.04, 1.0]
-        try:
-            self.renderer.update_scene(a.d, camera=self.cam, scene_option=self.options)
-            from g1_visual import tint_robot
-            tint_robot(self.renderer.scene,a.m)
-            if self.editor.active and self.twin_mode.currentIndex()==1:
-                import numpy as np
-                from g1_visual import overlay_target
-                delta=self.editor.delta()
-                if np.any(delta) and not self.timer.isActive():
-                    self.ghost.qpos[:]=a.d.qpos
-                    self.ghost.qpos[:14]=a.ref+delta
-                    overlay_target(self.renderer,a.m,self.ghost,self.options,(.35,.95,1.,.60))
-            self.canvas.display(self.renderer.render())
-        finally:
-            if show:
-                for side in ("left", "right"):
-                    a.m.geom(side + "_rubber_hand_visual").rgba[3] = 1.
+        if self.editor.active:
+            import numpy as np
+            q=np.r_[a.initial_q[:15],a.d.qpos[:14]]
+            delta=self.editor.delta()
+            target=None
+            if self.twin_mode.currentIndex()==1 and np.any(delta) and not self.timer.isActive():
+                target=q.copy()
+                target[15:]=a.ref+delta
+            self.canvas.set_hands(self.editor.values)
+            self.canvas.render_pose(q,target=target)
+            return
+        self.canvas.display(self.table_view.frame(a,self.cam,self.canvas.revo,
+            self.editor.values,self.twin_mode.currentIndex()==1))
         self.canvas.update()
 
     def draw_progress(self, a):
@@ -595,7 +628,7 @@ class AgentPanel(QWidget):
                 f"{a.stable:.2f} s",
             ),
         ):
-            w.setText(value)
+            w.setText(value if a.with_table else "—")
     def hideEvent(self, event):
         if self.timer.isActive():
             self.toggle()
@@ -609,6 +642,7 @@ class AgentPanel(QWidget):
         if self.renderer:
             self.renderer.close()
             self.renderer = None
+            self.table_view=None
 
 
 def pixmap(rgb):

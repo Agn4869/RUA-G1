@@ -6,6 +6,8 @@ import numpy as np
 from g1_visual import build_visual, button, card, depth_colors
 import idle_pose
 from lab_feedback import Feedback
+from execution_log import Run
+from PyQt5.QtWidgets import QTabBar,QSizePolicy
 from g1_twin import TwinView
 from joint_controls import NAMES, build_joint_tables, build_joint_controls, set_arm_draft
 from PyQt5.QtWidgets import (
@@ -176,6 +178,7 @@ class LabPanel(QWidget):
         self.sight.setWordWrap(True)
         self.sight.setObjectName("muted")
         self.inspect_rgb.toggled.connect(self.inspect_changed)
+        self.runs = {}
         self.running = False
         self.active = False
         self.process = None
@@ -191,6 +194,7 @@ class LabPanel(QWidget):
         self.last_multiview = 0.
         self.scene_sampling = threading.Event()
         self.laststatus = 0
+        self.last_fsm = None
         self.st = {}
         self.previewed = None
         self.approved_plan = None
@@ -314,6 +318,13 @@ class LabPanel(QWidget):
 
     def changed(self, *_):
         self.ai_step = None
+        if hasattr(self,'debug_tabs'):
+            i=self.device.currentIndex()
+            if self.sender()==self.device:
+                self.debug_tabs.blockSignals(True)
+                self.debug_tabs.setCurrentIndex(int(i>=3))
+                self.debug_tabs.blockSignals(False)
+            self.filter_devices()
         hand = self.device.currentIndex() >= 3
         self.arm_mode.setVisible(not hand)
         self.release_btn.setVisible(not hand)
@@ -359,11 +370,20 @@ class LabPanel(QWidget):
                     and not self.pending.intersection({"adjust","join","release","stop"}))
 
     def build_walk_controls(self, control):
+        self.walk_permission=QCheckBox("允许真机行走")
+        self.walk_permission.toggled.connect(self.change_walk_permission)
+        self.walk_allowed=False
         self.walk_buttons = {}
-        self.walk_toggle = QPushButton("▸  行走调试")
-        self.walk_toggle.setCheckable(True)
-        control.insertWidget(1,self.walk_toggle)
-        box = QWidget()
+        self.debug_tabs=QTabBar()
+        self.debug_tabs.setExpanding(True)
+        self.debug_tabs.setDrawBase(False)
+        self.debug_tabs.setStyleSheet("QTabBar::tab{background:#edf1f6;color:#455468;padding:7px 12px;border-radius:6px;margin:1px} QTabBar::tab:selected{background:#1766c1;color:white;font-weight:600}")
+        for name in ('手臂','灵巧手','行走'):self.debug_tabs.addTab(name)
+        self.last_device=[0,3]
+        control.insertWidget(1,self.debug_tabs)
+        self.filter_devices()
+        self.debug_tabs.currentChanged.connect(self.switch_mode)
+        box=self.walk_box=QWidget()
         grid = QGridLayout(box)
         grid.setContentsMargins(0,0,0,0)
         self.walk_info = QLabel()
@@ -380,11 +400,37 @@ class LabPanel(QWidget):
         grid.addWidget(self.ai_walk,4,0,1,2)
         control.insertWidget(2,box)
         box.hide()
-        self.walk_toggle.toggled.connect(box.setVisible)
-        self.walk_toggle.toggled.connect(lambda on:self.walk_toggle.setText(("▾" if on else "▸")+"  行走调试"))
+        grid.setRowStretch(5,1)
+        self.mode_note.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum)
+        self.walk_info.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum)
+        control.addStretch(1)
+
+    def filter_devices(self):
+        idx=self.device.currentIndex()
+        group=int(idx>=3)
+        self.last_device[group]=idx
+        for row in range(5):
+            self.device.view().setRowHidden(row,(row>=3)!=bool(group))
+
+    def switch_mode(self,index):
+        self.mode_help.setChecked(False)
+        self.previewed=None
+        if index!=2:
+            self.device.setCurrentIndex(self.last_device[index])
+        self.changed()
+
+    def change_walk_permission(self,on):
+        self.walk_allowed=on
+        if not on:
+            self.ai_walk.setChecked(False)
+            if self.live_task:
+                self.live_task["walk_allowed"]=False
+            if "walk" in self.pending and self.active:
+                self.stop()
+        self.buttons()
 
     def walk_ready(self):
-        return (self.online and self.active and self.st.get("loco_enabled")
+        return (self.walk_allowed and self.online and self.active and self.st.get("loco_enabled")
                 and self.st.get("body") and not self.st.get("latched")
                 and not self.st.get("busy") and not self.st.get("holding")
                 and not self.owner and not self.running and not self.cancel.is_set()
@@ -413,25 +459,30 @@ class LabPanel(QWidget):
         self.activity.emit("短步 · "+WALK_LABELS[direction],"walk · "+WALK_LABELS[direction],"send")
         def send():
             credential=key or bridge_token(host,"RUA_STEP_TOKEN")
-            if cancel.is_set() or self.live_task is not task or not self.online:
+            if not self.walk_allowed or cancel.is_set() or self.live_task is not task or not self.online:
                 raise ValueError("短步已取消")
             result=post(port,token,"walk",dict(direction=direction),credential,timeout=18.)
             if not result.get("settled") or not result.get("stopped"):
                 raise ValueError("未确认停步，请检查急停")
             return task
+        self.runs["walk"]=Run("行走","短步 · "+WALK_LABELS[direction])
+        self.runs["walk"].link(task)
         self.async_call("walk",send)
         self.buttons()
 
     def buttons(self):
         enabled = bool(self.st.get("loco_enabled") and self.online)
-        self.walk_stop.setEnabled(bool(self.active and self.token))
+        self.walk_stop.setEnabled(bool(self.active and self.token and enabled))
+        self.walk_stop.setVisible(enabled)
+        enabled=enabled and self.walk_allowed
+        self.ai_walk.setVisible(enabled)
         for btn in self.walk_buttons.values():
             btn.setEnabled(bool(self.walk_ready() and not self.live_task))
         self.ai_walk.setEnabled(enabled and not self.live_task)
         if not enabled:
             self.ai_walk.setChecked(False)
         phase=self.st.get("walk_phase")
-        self.walk_info.setText("未开启短步 · Orin 需要 --enable-loco" if not enabled else
+        self.walk_info.setText(("请在连接与设置中允许真机行走" if not self.walk_allowed else "Orin 未启用行走服务" if self.online else "请先连接真机") if not enabled else
             {"checking":"正在核对 FSM 501","moving":"行走中","stopping":"正在停步","settling":"停步后等待站稳"}.get(phase,
             "请先释放双臂" if self.owner else "点按即走 1 秒 · 直行 0.20 m/s · 转向 0.35 rad/s · 请确认净空"))
         self.capture_btn.setText("取消采集" if self.recorder.active else "采集静止姿势")
@@ -528,6 +579,7 @@ class LabPanel(QWidget):
             )
         )
 
+        self.sdk_live.layout_mode()
         self.lidar_hint.setText(lidar_summary(self.st.get("lidar") if self.online else None))
         self.controls_changed.emit()
 
@@ -651,6 +703,7 @@ class LabPanel(QWidget):
         self.lastframe = 0
 
     def disconnect_lab(self, *_):
+        self.walk_permission.setChecked(False)
         self.finish_task("AI 已暂停")
         if self.ai_step is not None:
             self.zero_arm()
@@ -661,6 +714,7 @@ class LabPanel(QWidget):
             self.scene_ready.emit(None, "连接已断开，识别已取消")
         self.generation += 1
         self.active = self.online = False
+        self.sdk_live.end()
         self.tiles.frames.clear()
         self.cancel.set()
         self.pending.clear()
@@ -700,6 +754,8 @@ class LabPanel(QWidget):
         task,self.live_task = self.live_task,None
         if task is None:
             return
+        if task.get("coord") and task["phase"]=="hand" and self.sdk_live.busy:
+            self.sdk_live.halt()
         if task.get("audit"):
             task["audit"].round(task["rounds"]).event("task_end",status=status,detail=text)
         if self.ai_step is not None:
@@ -708,7 +764,44 @@ class LabPanel(QWidget):
         self.result.setText(text)
         self.scene_ready.emit({"_tool_note":text},"")
 
-    def begin_task(self,text):
+    def probe_fsm_id(self):
+        fid=(self.st.get("body") or {}).get("fsm_id")
+        if fid is not None:
+            self.last_fsm=fid
+            return fid
+        if self.active and self.token and self.st.get("loco_enabled") and not self.running and not self.st.get("busy"):
+            try:
+                res=post(self.port,self.token,"fsm",timeout=0.6)
+                if res.get("code")==0 and res.get("fsm_id") is not None:
+                    self.last_fsm=res["fsm_id"]
+                    return self.last_fsm
+            except Exception:
+                pass
+        return self.last_fsm
+
+    def fsm_reminder(self,fid):
+        if fid==501:
+            return "\n底层状态：已确认 FSM 501（常规运控）。"
+        if fid is not None:
+            return f"\n提醒：当前底层 FSM {fid}（非 501 常规运控），原地站立不会迈步救平衡，请确认已挂好吊绳或先切至 FSM 501。"
+        return "\n提醒：当前未能回读底层 FSM，请确认处于常规平衡模式或已挂好保护吊绳。"
+
+    def begin_task(self,text,*,coordinated=False):
+        coord = None
+        if coordinated:
+            from agent.live_agent import single_arm
+            from arm_hand import Coordination
+            side = single_arm(text)
+            if not side or self.running or self.live_task or self.owner:
+                self.result.setText("请明确左手或右手，协同需从整机空闲状态开始")
+                return False
+            coord = Coordination(self,side,AI_POSE_TOLERANCE)
+            try:
+                coord.check()
+            except ValueError as exc:
+                self.result.setText(str(exc))
+                return False
+            self.result.setText("协同任务未启动或已取消")
         def ready():
             return (not self.live_task and self.online and not self.cancel.is_set()
                     and not self.st.get("latched") and not self.releasing
@@ -727,9 +820,16 @@ class LabPanel(QWidget):
                 "手机在线时会附上第三视角。任务期间头部彩色及在线手机画面将录入本机复盘视频。\n"
                 "确认后双臂将自动移动、保持和纠偏，直到任务结束、释放、暂停或急停。"
                 "每步最多 0.25 rad。本地只检查自碰撞和双腕间距，不检测外部障碍。请确认吊装、净空和急停就绪。")
-        walk_allowed=bool(self.ai_walk.isChecked() and self.st.get("loco_enabled"))
+        if coord:
+            prompt=prompt.split("确认后双臂")[0]+(
+                "\n单侧臂手协同 · 将发送手指位置与机身姿态。每步单独确认，手臂到位后保持。"
+                "闭合后暂停，不提起、不行走。桌面为估计值，未验证平衡或提手接触。"
+                "请先排查倾斜原因并确认吊装支撑、净空与急停。")
+        walk_allowed=bool(not coord and self.walk_allowed and self.ai_walk.isChecked() and self.st.get("loco_enabled"))
         if walk_allowed:
             prompt+="\n本任务可行走。模型可多次决定短步，每次 1 秒，保持时先回位。请确认路径净空。"
+        fsm_id=self.probe_fsm_id()
+        prompt+=self.fsm_reminder(fsm_id)
         key=self.step_token
         if not key and not self.host.text().strip():
             key,ok=QInputDialog.getText(self,"启动真机任务",prompt+"\n输入控制令牌并确认启动：",QLineEdit.Password)
@@ -743,7 +843,8 @@ class LabPanel(QWidget):
         self.step_token=key.strip()
         self.model_policy=True
         self.policy_config=cfg
-        self.live_task = dict(text=text,audit=RunAudit("live",text),history=[],plan={},phase="read",rounds=0,config=cfg,walk_allowed=walk_allowed)
+        self.live_task = dict(coord=coord,text=text,audit=RunAudit("live",text),history=[],plan={},phase="read",rounds=0,config=cfg,walk_allowed=walk_allowed)
+        self.live_task["audit"].round(0).event("fsm_check",fsm_id=fsm_id)
         from agent.task_video import TaskVideo
         self.live_task["video"] = TaskVideo(self.live_task["audit"], self.phone.latest)
         self.live_task["video_poll"] = 0
@@ -771,6 +872,12 @@ class LabPanel(QWidget):
         note = f"第 {task['rounds']} 次观察 · 正在采集新画面和关节反馈"
         self.activity.emit(f"第 {task['rounds']} 轮 · 正在看图",f"第 {task['rounds']} 轮 · observe","read")
         self.result.setText(note)
+        if task.get("coord"):
+            try:
+                task["snapshot"]=task["coord"].check()
+            except ValueError as exc:
+                self.finish_task(str(exc))
+                return
         if not self.observe_scene(task=task):
             self.finish_task("当前状态无法继续观察，已暂停。")
 
@@ -812,6 +919,13 @@ class LabPanel(QWidget):
         if tool!="stop" and (tool=="pose_changed" or self.pose_changed(step)):
             self.retry_pose(task, step)
             return
+        if task.get("coord") and tool in ("hand_open","hand_pre_grasp","hand_close"):
+            try:
+                task["coord"].hand(task,step,decision)
+            except ValueError as exc:
+                if self.live_task is task:
+                    self.finish_task(str(exc))
+            return
         if tool=="done":
             self.finish_task("模型结束决策，请核实现场。","决策结束 · 原地保持中" if self.owner else "决策结束","ok")
             return
@@ -819,7 +933,7 @@ class LabPanel(QWidget):
             self.stop()
             return
         if tool=="walk":
-            if not task.get("walk_allowed") or time.monotonic()-step[2]>=45:
+            if not self.walk_allowed or not task.get("walk_allowed") or time.monotonic()-step[2]>=45:
                 self.finish_task("短步未授权或观察已过期")
                 return
             task["history"].append(decision)
@@ -994,6 +1108,15 @@ class LabPanel(QWidget):
                     if owner and not held:
                         raise ValueError("缺少保持姿态")
                     task["last_rgb"]=scene.get("rgb_id")
+                    if task.get("coord"):
+                        from agent.spatial import locate
+                        from agent.rgbd import ORIGIN, OPTICAL
+                        scene["revo2"]=task["snapshot"]
+                        if task["snapshot"]["phase"] in ("open","prepared","approach"):
+                            depth,k,origin,rot=scene["_measure"]
+                            if not np.allclose(origin,ORIGIN) or not np.allclose(rot,OPTICAL):
+                                raise ValueError("桌面估计与相机外参不一致")
+                            scene.update(locate(depth,k))
                     from agent.live_agent import decide_step
                     def report(status,text=""):
                         self.received.emit(gen,"ai_event",(task,status,text),"")
@@ -1005,7 +1128,7 @@ class LabPanel(QWidget):
                     decide=reporting_model(guarded_transport,report,task["rounds"])
                     try:
                         decision = decide_step(instruction,scene,after,decide,held,
-                                               self.hold_home if owner else None,task["history"],ignore_table=True,
+                                               self.hold_home if owner else None,task["history"],ignore_table=not task.get("coord"),
                                                allow_walk=task.get("walk_allowed",False),
                                                plan=task.get("plan",{}),audit=task.get("trace"),
                                                on_plan=lambda p:self.received.emit(gen,"ai_plan",(task,p),""))
@@ -1136,7 +1259,9 @@ class LabPanel(QWidget):
         if self.recorder.active:self.capture_idle()
         if self.running:
             self.cancel.set()
+        if self.online:self.walk_permission.setChecked(False)
         self.online = False
+        self.sdk_live.end()
         self.previewed = None
         self.info.setText(why)
         self.speed_info.clear()
@@ -1157,10 +1282,11 @@ class LabPanel(QWidget):
         self.imu.setText(
             "IMU   " + " / ".join(f"{math.degrees(x):.1f}°" for x in b["rpy"]) if b else "IMU   —"
         )
-        for j, k in enumerate(("left", "right")):
+        for j, k in enumerate(() if self.sdk_live.frames else ("left", "right")):
             h = self.st.get("hands", {}).get(k)
             for i in range(6):
                 self.hands.item(i, j + 1).setText(f"{math.degrees(h['q'][i]):.1f}" if h else "—")
+        self.sdk_live.paint()
         self.update_twin()
 
     def update_twin(self):
@@ -1197,12 +1323,16 @@ class LabPanel(QWidget):
             if not np.allclose(pose,actual):
                 target=pose
                 self.twin_hint.setText(source+"   ·   蓝色虚影为目标姿态")
+        self.twin.set_hands({k:v[0] for k,v in self.sdk_live.frames.items()})
         self.twin.render_pose(actual,rpy=rpy,target=target)
 
     def consume(self, gen, kind, val, err):
         if gen != self.generation:
             return
         self.pending.discard(kind)
+        if kind in self.runs:
+            status='未完成' if err or (isinstance(val,dict) and (val.get('_pose_retry') or val.get('paused'))) else '已停止' if self.cancel.is_set() else '已下发' if kind=='adjust' else '已完成'
+            self.runs.pop(kind).finish(status,str(err or ''))
         if kind=="video_rgb":
             if err or not val or val[0] is not self.live_task:
                 return
@@ -1316,6 +1446,9 @@ class LabPanel(QWidget):
                     if b
                     else "桥已连接，等待有效本体数据"
                 )
+                for run in self.runs.values():
+                    if run.obj['kind']=='手臂' and b:
+                        run.sample([math.degrees(a) for a in b['q'][12:]])
                 note = self.feedback.sample(val)
                 if note:
                     self.info.setText(self.info.text() + "\n" + note)
@@ -1393,7 +1526,9 @@ class LabPanel(QWidget):
                     "持续保持中 · 可微调或释放" if val.get("holding") and not val["latched"] else
                     ("已锁停  ·  " + ERRORS.get(reason, reason or "停止请求") + "  ·  可手动解除")
                     if val["latched"]
-                    else "服务端允许：" + " / ".join(flags) if flags else "服务端只读   ·   仅可预演"
+                    else "服务端允许：" + " / ".join(flags) if flags else (
+                        "整机只读 · 灵巧手通过 ROS 2 连接" if self.sdk_live.frames else "整机只读 · 仅可预演"
+                    )
                 )
                 if not self.online and not self.running:
                     self.result.setText("选择关节和增量后，先预演检查目标。")
@@ -1404,6 +1539,8 @@ class LabPanel(QWidget):
                 self.online = True
                 self.observe_idle(val)
                 self.last = time.monotonic()
+                from arm_hand import sample
+                sample(self,b)
                 if self.live_task:
                     if val["latched"] or not b or not self.model_policy:
                         why = ERRORS.get(reason,reason) if val["latched"] else "本体反馈不可用" if not b else "AI 已关闭"
@@ -1411,8 +1548,13 @@ class LabPanel(QWidget):
                     elif self.live_task["phase"]=="walk_ready" and not val.get("busy"):
                         self.start_walk(self.live_task.pop("walk_direction"),self.live_task)
                     elif self.live_task["phase"]=="arrived" and self.stable_hold():
-                        self.live_task["phase"]="read"
-                        QTimer.singleShot(0,self.next_observation)
+                        task=self.live_task
+                        task["phase"]="read"
+                        if task.get("coord"):
+                            task["coord"].phase="approach"
+                            QTimer.singleShot(1600,lambda: self.next_observation() if self.live_task is task else None)
+                        else:
+                            QTimer.singleShot(0,self.next_observation)
                 if not b or val["latched"]:
                     self.previewed = None
                 if (not val.get("lidar" if self.view.currentIndex() == 2 else "camera")
@@ -1476,7 +1618,7 @@ class LabPanel(QWidget):
                 self.result.setText(err)
             elif val[0] == self.action() and self.online:
                 p = val[1]["plan"]
-                self.feedback.start(p)
+                # Previews do not create execution records.
                 diffs = [
                     f'{i+12 if p["kind"]=="arm" else i+1} 轴  {math.degrees(a):.2f}° → {math.degrees(b):.2f}°'
                     for i, (a, b) in enumerate(zip(p["start"], p["target"]))
@@ -1646,11 +1788,35 @@ class LabPanel(QWidget):
             )
             if not ok or not key:
                 return
+        elif action["kind"]=="arm" and not self.running and not task:
+            fsm_id=self.probe_fsm_id()
+            if fsm_id is not None and fsm_id!=501:
+                ans=QMessageBox.question(
+                    self,
+                    "底层模式提醒",
+                    f"当前底层 FSM {fsm_id}（非 501 常规运控），原地站立不会迈步救平衡。\n确认已挂好吊绳并继续下发手臂动作？",
+                    QMessageBox.Yes|QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ans!=QMessageBox.Yes:
+                    return
         label = "持续保持" if action.get("hold") else "单步回位" if action["kind"] == "arm" else "灵巧手"
         if action["kind"] == "arm" and self.st.get("smooth_return"):
             label += "（正常释放会回到首次接管姿态，请确认回程无遮挡）"
         if self.live_task is not task or (task and task["step"] is not self.ai_step):
             return
+        if task and task.get("coord"):
+            if task.get("confirming"):
+                return
+            task["confirming"]=True
+            try:
+                task["coord"].confirm(task,task["step"],"仅移动单侧手臂，手指不动。\n"+self.result.text())
+            except ValueError as exc:
+                if self.live_task is task:
+                    self.finish_task(str(exc))
+                return
+            finally:
+                task["confirming"]=False
         if not task and QMessageBox.question(self, "确认真实动作", self.device.currentText() + " · " + label + "\n"
                 + self.result.text().split("\n", 1)[-1] + "\n确认周围无人、吊装和急停就绪后执行？",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -1746,9 +1912,15 @@ class LabPanel(QWidget):
                     post(port,token,"stop",dict(cause="CLIENT_CANCELLED" if cancel.is_set() else "CLIENT_BEAT_ERROR"))
                 raise
 
+        self.runs["adjust" if owner else "run"]=Run.step(expected,action,bool(owner))
+        self.runs["adjust" if owner else "run"].link(task)
         self.async_call("adjust" if owner else "run", lambda: control_worker(port,run))
 
     def release_hold(self, *, for_walk=False):
+        if self.sdk_live.busy:
+            self.sdk_live.halt()
+            self.result.setText("已请求停止手指，请确认静止及手中无物后再回位")
+            return
         if not for_walk:
             self.finish_task("AI 已暂停")
         if not self.owner or not self.release_btn.isEnabled():
@@ -1785,6 +1957,18 @@ class LabPanel(QWidget):
             )
             if not ok or not key:
                 return
+        elif action["kind"]=="arm" and not self.running and not task:
+            fsm_id=self.probe_fsm_id()
+            if fsm_id is not None and fsm_id!=501:
+                ans=QMessageBox.question(
+                    self,
+                    "底层模式提醒",
+                    f"当前底层 FSM {fsm_id}（非 501 常规运控），原地站立不会迈步救平衡。\n确认已挂好吊绳并继续下发手臂动作？",
+                    QMessageBox.Yes|QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ans!=QMessageBox.Yes:
+                    return
         self.step_token = key.strip()
         port, token = self.port, self.token
         self.result.setText("正在解除锁定…")
@@ -1797,6 +1981,7 @@ class LabPanel(QWidget):
         self.buttons()
 
     def stop(self):
+        if self.sdk_live.proc.state():self.sdk_live.halt()
         if not self.active:
             self.finish_task("AI 已暂停")
             return

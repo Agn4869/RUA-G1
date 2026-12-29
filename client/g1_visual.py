@@ -77,7 +77,7 @@ def build_visual(self, left, twin, preset, update_pose, clear_frame, *, simulate
     self.twin_mode.setMinimumWidth(108)
     self.angles=QButtonGroup(self)
     group=segmented(line)
-    for idx,lbl in enumerate(("全身","左臂","右臂")):
+    for idx,lbl in enumerate(("全身","左臂","右臂","左手","右手")):
         b=button(lbl,lambda _,i=idx:preset(i),"segment")
         b.setCheckable(True)
         b.setChecked(idx==0)

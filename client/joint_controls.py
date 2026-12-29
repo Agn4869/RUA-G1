@@ -20,6 +20,7 @@ NAMES = (
 def table(head, rows):
     t = QTableWidget(len(rows), len(head))
     t.setHorizontalHeaderLabels(head)
+    t.horizontalHeaderItem(0).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     t.verticalHeader().hide()
     t.verticalHeader().setDefaultSectionSize(26)
     t.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -30,7 +31,7 @@ def table(head, rows):
     for r, name in enumerate(rows):
         for c in range(len(head)):
             item = QTableWidgetItem(name if not c else "—")
-            item.setTextAlignment(Qt.AlignCenter)
+            item.setTextAlignment(Qt.AlignCenter if c else Qt.AlignLeft | Qt.AlignVCenter)
             t.setItem(r, c, item)
     return t
 
@@ -50,14 +51,32 @@ def set_arm_draft(self, degrees):
     self.changed()
 
 def build_joint_tables(self,left,body,*,simulated=False):
-    hand = card(left, "固定橡胶手   /   无主动轴" if simulated else "Revo2   /   主动轴角度")
+    hand = card(left, "手部模型   /   各轴预演开度" if simulated else "Revo2   /   主动轴反馈")
     self.hands = table(
-        ["关节", "左手 °", "右手 °"], ["拇指掌骨", "拇指近端", "食指", "中指", "无名指", "小指"]
+        ["关节","左手 %","右手 %"] if simulated else ["关节", "左手 °", "右手 °"], ["拇指掌骨", "拇指近端", "食指", "中指", "无名指", "小指"]
     )
     self.hands.verticalHeader().setMinimumSectionSize(22)
-    self.hands.setFixedHeight(184)
+    self.hands.horizontalHeader().setFixedHeight(32)
+    self.hands.setFixedHeight(180)
     self.hands.verticalHeader().setDefaultSectionSize(24)
     hand.addWidget(self.hands)
+    if not simulated:
+        self.hand_feed=QLabel('等待连接')
+        self.hand_feed.setStyleSheet('font-size:12px;color:#496581')
+        label=hand.takeAt(0).widget()
+        heading=QHBoxLayout()
+        heading.addWidget(label,1)
+        heading.addWidget(self.hand_feed)
+        hand.insertLayout(0,heading)
+        from revo_right import show_right
+        self.index_tests=QWidget()
+        tests=QHBoxLayout(self.index_tests)
+        tests.setContentsMargins(0,0,0,0)
+        for side,label in [('left','左手'),('right','右手')]:
+            test=QPushButton(label+'食指往返测试')
+            test.clicked.connect(lambda _,key=side:show_right(self,key))
+            tests.addWidget(test)
+        hand.addWidget(self.index_tests)
     mid = card(body, "本体   /   29 轴", 29)
     self.joints = table(
         ["关节", "角度 °", "速度 rad/s"], [f"{i:02}  {name}" for i, name in enumerate(NAMES)]
@@ -90,7 +109,7 @@ def build_joint_controls(self,right,*,simulated=False):
     self.guide.setTextFormat(Qt.PlainText)
     self.guide.setObjectName("muted")
     self.guide.setText(
-        ("纯仿真只控制桌面场景，固定橡胶手没有主动轴。仿真姿态不代表真机模式。"
+        ("仿真手指仅供外观预演，桌面碰撞仍按固定手计算。"
          if simulated else "实色为当前姿态，蓝色为目标。仅在确认实机动作后才会下发。")+
         "\n按本机历史记录，FSM 0 为零力矩，1 为阻尼，501 为常规运控，802 为走跑。以本机固件与实际回读为准。"+
         "\nPR 不是 FSM。未回读时模式未知，不能据此判断已站稳或已进入调试。"+
@@ -179,6 +198,9 @@ def build_joint_controls(self,right,*,simulated=False):
         hand_row.addWidget(self.hand_slider, 1)
         hand_row.addWidget(self.opening)
         control.addWidget(self.hand_panel)
+        from revo_live import Live
+        self.sdk_live=Live(self)
+        control.addWidget(self.sdk_live)
     self.tip = QLabel("")
     self.tip.setWordWrap(True)
     control.addWidget(self.tip)
@@ -207,11 +229,7 @@ def build_joint_controls(self,right,*,simulated=False):
     self.result.setAlignment(Qt.AlignTop)
     control.addWidget(self.result, 1)
     if simulated:
-        for i in (3,4):
-            self.device.model().item(i).setEnabled(False)
-        for button_ in self.quick_btns[2:]:
-            button_.setEnabled(False)
-            button_.setToolTip("固定橡胶手没有可控手指")
+        for button_ in self.quick_btns[2:]:button_.hide()
         self.execute.setText("执行仿真单步")
         self.execute.setObjectName("blue")
         self.result.setText("仅操作当前 MuJoCo 场景，不连接真机。")

@@ -267,7 +267,7 @@ class SkydivePanel(QWidget):
         self.hand_side_group = QButtonGroup(self)
         self.hand_side = 0
         for idx, name in enumerate(("左手", "右手")):
-            b = button(name, lambda _, i=idx: setattr(self, "hand_side", i), "segment")
+            b = button(name, lambda _, i=idx: self.choose_hand(i), "segment")
             b.setCheckable(True)
             b.setChecked(idx == 0)
             self.hand_side_group.addButton(b, idx)
@@ -297,6 +297,7 @@ class SkydivePanel(QWidget):
         self.hand_slider.setValue(100)
         self.hand_spin = QSpinBox()
         self.hand_spin.setRange(0, 100)
+        self.hand_spin.setValue(100)
         self.hand_spin.setSuffix(" %")
         self.hand_spin.setFixedWidth(78)
         self.hand_slider.valueChanged.connect(lambda v: self._sync_hand(v, from_slider=True))
@@ -324,6 +325,13 @@ class SkydivePanel(QWidget):
     def _set_arm_side(self, idx):
         self.arm_side = idx
 
+    def choose_hand(self,index):
+        self.hand_side=index
+        if not self.live:
+            pct=self.agent.editor.openings[index]
+            self.hand_spin.setValue(pct)
+            self.hand_slider.setValue(pct)
+
     def _sync_hand(self, value, from_slider):
         target = self.hand_spin if from_slider else self.hand_slider
         old = target.blockSignals(True)
@@ -331,23 +339,50 @@ class SkydivePanel(QWidget):
         target.blockSignals(old)
 
     def _open_phone(self):
-        self.real.tiles.open(3)
+        if self.live:
+            self.real.tiles.open(3)
+            return
+        from PyQt5.QtWidgets import QDialog
+        dialog=QDialog(self)
+        dialog.setWindowTitle("第三视角 · 虚拟手机")
+        dialog.resize(1100,670)
+        self.large_phone=_FeedTile("纯仿真 · 虚拟手机","正在加载")
+        QVBoxLayout(dialog).addWidget(self.large_phone)
+        self.large_phone.set_frame(self.phone_tile._pix)
+        self.large_phone.clicked.connect(dialog.close)
+        dialog.exec_()
+        self.large_phone=None
+        dialog.deleteLater()
 
     def showEvent(self, event):
         super().showEvent(event)
         self.timer.start()
         self.refresh(self.shell.pages.currentIndex() == 1)
+        self.choose_hand(self.hand_side)
+        self._tick()
 
     def hideEvent(self, event):
         self.timer.stop()
+        self.phone_tile.set_frame(None)
         self.real.multi_view = False
         self._clear_views()
         super().hideEvent(event)
 
     def refresh(self, live):
-        if self.live != bool(live):
+        changed=self.live!=bool(live)
+        if changed:
             self._clear_views()
+            self.phone_tile.set_frame(None)
         self.live = bool(live)
+        if self.twin.revo!=self.real.twin.revo:self.twin.set_model(self.real.twin.revo)
+        self.phone_tile.badge.setText("手机视角" if live else "虚拟手机 · 第三视角")
+        self.phone_tile.badge.adjustSize()
+        self.view_hint.setText("左键旋转 / 右键平移 / 滚轮缩放姿态视图 · "+("点击手机视角可配对或放大" if live else "点击虚拟手机画面放大"))
+        if not live and self.isVisible() and not self.agent.renderer:self.agent.load(background=True)
+        if changed and self.live:
+            self.hand_spin.setValue(100)
+            self.hand_slider.setValue(100)
+        self.hand_apply_btn.setText("执行手部开度" if self.live else "预演手部开度")
         self.real.multi_view = self.live and self.isVisible()
         if self.live:
             self.mode_badge.setText("真机 G1")
@@ -364,7 +399,7 @@ class SkydivePanel(QWidget):
             )
             self.confirm_exec.setVisible(False)
             self.exec_live_btn.setVisible(False)
-            self.hand_note.setText("固定橡胶手 · 仅真机可控")
+            self.hand_note.setText("Revo 2 · 仅预演开度" if self.twin.revo else "橡胶手 · 固定姿态")
         self._update_controls()
 
     def _update_controls(self):
@@ -397,14 +432,15 @@ class SkydivePanel(QWidget):
             self.release_btn.setEnabled(self.agent.activity.release.isEnabled())
             self.stop_btn.setEnabled(True)
             for b in (*self.hand_presets, self.hand_apply_btn):
-                b.setEnabled(False)
-            self.hand_slider.setEnabled(False)
-            self.hand_spin.setEnabled(False)
+                b.setEnabled(sim_ok and self.twin.revo)
+            self.hand_slider.setEnabled(sim_ok and self.twin.revo)
+            self.hand_spin.setEnabled(sim_ok and self.twin.revo)
 
     def _tick(self):
         if not self.isVisible():
             return
         self._update_controls()
+        if not self.live:return self._tick_sim()
         raw = self.real.phone.latest()
         pic = QPixmap()
         if raw and pic.loadFromData(raw, "JPEG"):
@@ -413,16 +449,14 @@ class SkydivePanel(QWidget):
             self.phone_tile.set_frame(None)
             self.phone_tile.setText("点击连接手机视角")
 
-        if self.live:
-            self._tick_live()
-        else:
-            self._tick_sim()
+        self._tick_live()
 
     def _tick_live(self):
         r = self.real
         body = r.st.get("body") if r.online else None
         if body and len(body.get("q", [])) >= 29:
             q = body["q"]
+            self.twin.set_hands({k:v[0] for k,v in r.sdk_live.frames.items()})
             self.twin.render_pose(q, body.get("rpy"))
             self._update_palm_coords(q)
         else:
@@ -457,15 +491,25 @@ class SkydivePanel(QWidget):
 
     def _tick_sim(self):
         a = self.agent.agent
-        if a is None:
+        if a is None or not self.agent.renderer:
+            self.phone_tile.set_frame(None)
             self._clear_views()
             self.palm_info.setText("正在加载 MuJoCo 仿真场景…")
             return
         q29 = np.r_[a.initial_q[:15], a.d.qpos[:14]]
+        self.twin.set_hands(self.agent.editor.values)
         self.twin.render_pose(q29)
         self._update_palm_coords(q29)
 
         from agent_panel import sensor_view, pixmap
+        table=self.agent.table_view
+        key=(id(a),a.seed,a.now,a.d.qpos.tobytes(),self.twin.revo,
+             tuple((k,tuple(v)) for k,v in self.agent.editor.values.items()))
+        if self.phone_tile._pix is None or key!=getattr(self,"phone_key",None):
+            frame=pixmap(table.frame(a,table.camera,self.twin.revo,self.agent.editor.values))
+            self.phone_tile.set_frame(frame)
+            if getattr(self,"large_phone",None):self.large_phone.set_frame(frame)
+            self.phone_key=key
 
         if getattr(a, "rgb", None) is not None:
             self.rgb_tile.set_frame(pixmap(sensor_view(a, False)))
@@ -597,12 +641,18 @@ class SkydivePanel(QWidget):
 
     def apply_hand(self, pct):
         if not self.live:
-            self.feedback.setText("当前为纯仿真（固定橡胶手），仅真机 Revo2 支持手指开度控制。")
+            if not self.twin.revo:return
+            self.agent.editor.set_opening(self.hand_side,pct)
+            self.agent.editor.sync_hand()
+            self.hand_spin.setValue(pct)
+            self.hand_slider.setValue(pct)
+            self.feedback.setText(f"仿真预演 · {('左手','右手')[self.hand_side]}开度 {pct}% · 碰撞模型不变")
             return
         r = self.real
         if not r.online or not r.st.get("hand_enabled"):
             self.feedback.setText("真机未连接或手部控制器未授权。")
             return
+        self.hand_spin.setValue(pct)
         self._sync_hand(pct, from_slider=False)
         r.device.setCurrentIndex(3 + self.hand_side)
         r.opening.setValue(pct)

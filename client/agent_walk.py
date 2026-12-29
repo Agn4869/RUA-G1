@@ -296,8 +296,8 @@ class AgentWalk(QObject):
             self.changes.append(dict(revision=t.revision,total_m=distance,at_m=t.forward))
             self.log(f"总目标已改为 {distance:.2f} 米"+("，正在停步" if t.state=="stopping" else "，继续行走"),text)
             return True
-        if (self.active or w.sim.blocked() or getattr(getattr(w,"hand_agent",None),"active",False) or w.agent.timer.isActive()
-                or w.real.running or getattr(getattr(w.real,"sdk_live",None),"busy",False)):
+        if (self.active or w.sim.blocked() or w.hand_agent.active or w.agent.timer.isActive()
+                or w.real.running or w.real.sdk_live.busy):
             self.log("已有任务占用，未启动。修改当前距离请用「改成…米」。",text)
             return True
         try:

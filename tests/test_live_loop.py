@@ -247,6 +247,9 @@ class LiveLoop(unittest.TestCase):
             with patch.object(ui,"post",post),patch.dict(sys.modules,{"ai_settings":ai}),patch("agent.rgbd.observe_rgbd",sample),patch.object(
                     ui.QMessageBox,"question",return_value=ui.QMessageBox.No if mode=="decline" else ui.QMessageBox.Yes) as authorize:
                 shell=Mock(real=panel)
+                # This fixture exercises the general task route, after the hand router.
+                shell.hand_agent.submit.return_value=False
+                shell.ask_general=Shell.ask_general.__get__(shell)
                 from shared_skills import LiveSkills
                 sidebar=LiveSkills(shell)
                 sidebar.log.setPlainText("上次任务")
@@ -261,7 +264,8 @@ class LiveLoop(unittest.TestCase):
                 if mode=="walk":
                     self.assertIn("前 0.36 m",panel.lidar_hint.text())
                     self.assertIn("后 —",panel.lidar_hint.text())
-                    panel.walk_toggle.click()
+                    panel.walk_permission.click()
+                    panel.debug_tabs.setCurrentIndex(2)
                     self.assertTrue(panel.walk_buttons["forward"].isEnabled())
                     panel.walk_buttons["forward"].click()
                     self.assertFalse(panel.walk_buttons["right"].isEnabled())
