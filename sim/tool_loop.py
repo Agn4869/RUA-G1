@@ -22,6 +22,10 @@ def observe(a, *, manual=False):
                             (a.camera.origin-origin)@R,
                             R.T@a.camera.rotation@np.diag([1.,-1.,-1.]),source="simulation")
     scene["registered"]=True
+    if not getattr(a,"with_table",True):
+        scene.pop("plane",None)
+        scene.pop("table_front_m",None)
+        return scene,np.r_[a.initial_q[:15],a.d.qpos[:14]],jpeg
     if not manual:
         return scene,np.r_[a.initial_q[:15],a.d.qpos[:14]],jpeg
     y,x=np.nonzero((depth>.08)&(depth<1.8))
@@ -66,6 +70,7 @@ class SimLoop:
     def prepare_delta(self,delta):
         scene,q,_=observe(self.a,manual=True)
         m,d,_,_,edge=step_model(scene,q)
+        self.table_checked=edge is not None
         base=self.a.ref.copy()
         if delta is None:
             goal=self.home.copy()

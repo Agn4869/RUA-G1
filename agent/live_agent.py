@@ -361,6 +361,12 @@ ARM_SCHEMA = dict(SCHEMA, required=SCHEMA["required"]+["points_uv","plan_steps",
         points_uv=dict(type="array",maxItems=MAX_POINTS,items=dict(type="array",
             minItems=2,maxItems=2,items=dict(type="number",minimum=0,maximum=1000)))))
 
+HAND_STEPS = ("hand_open","hand_pre_grasp","hand_close")
+COORD_SCHEMA = dict(ARM_SCHEMA, required=ARM_SCHEMA["required"]+["hand_percent"],
+    properties=dict(ARM_SCHEMA["properties"],
+        tool=dict(type="string",enum=["observe","measure","move_palms_to","stop","done",*HAND_STEPS]),
+        hand_percent=dict(type="number",minimum=0,maximum=100)))
+
 WALK_DIRECTIONS = ("forward","backward","left","right")
 LIVE_SCHEMA = dict(ARM_SCHEMA, required=ARM_SCHEMA["required"]+["direction"],
     properties=dict(ARM_SCHEMA["properties"],
@@ -557,6 +563,11 @@ def _decide(instruction,scene,q,transport,held,home,history,step_limit,ignore_ta
     q = np.asarray(q,float)
     if q.shape!=(29,) or not np.isfinite(q).all():
         raise ValueError("缺少 29 轴反馈")
+    hand = scene.get("revo2")
+    if hand is not None:
+        if not single_arm(instruction) or single_arm(instruction)!=hand["side"] or allow_walk:
+            raise ValueError("臂手协同需要明确单侧且禁用行走")
+        ignore_table = False
     if ignore_table:
         scene = {k: v for k, v in scene.items() if k not in ("plane", "table_front_m")}
     m,d,o,R,edge = step_model(scene,q)
@@ -589,9 +600,7 @@ def _decide(instruction,scene,q,transport,held,home,history,step_limit,ignore_ta
               "measure 的 points_uv 仅在第二幅头部深度图选择 1 到 12 个 [u,v]，只读原始深度，不移动。"
               "measurements 是当前同一帧历次点测结果，xyz_mm 为 torso_link 前左上毫米坐标，"
               "nominal_urdf 表示安装外参未经现场标定。无效点请换附近同一表面。"
-              "当前为无指节固定橡胶手，palm_mm 是掌心骨架中心（指尖向前约多40毫米、内侧表面偏内约20毫米）。"
-              "双掌夹持或捧起物体时，先在两侧对齐高度就位，再大胆向物体中心对称合拢压紧产生摩擦力"
-              "（目标掌心间距按物体宽度加约40毫米收紧，不要在十几厘米外停下放弃），贴紧后再试提30至50毫米确认是否随手升起。"
+              "palm_mm 是掌心骨架中心（指尖向前约多40毫米、内侧表面偏内约20毫米）。"
               "move_palms_to 传左右掌绝对位置 left_xyz_mm/right_xyz_mm，move_joints_delta 传左右七轴增量度数。"
               "每臂依次肩俯仰、横滚、偏航、肘、腕横滚、俯仰、偏航。单步掌心最多120毫米，到位后重新观察。"
               "目标或路径不清楚选 observe。replan 表示上一步未执行，请改变方案。"
@@ -611,10 +620,27 @@ def _decide(instruction,scene,q,transport,held,home,history,step_limit,ignore_ta
                    "转向 0.35 rad/s 实际约转 20 度。走近目标时以目标本身为准，结合深度图与 lidar_mm 尽量走近到目标距离 35~45 厘米（同时保证障碍前缘离自己 >= 30 厘米）再停步伸手；"
                    "若目标已在 45 厘米内或前方障碍已不足 30 厘米，禁止继续 forward。走完停稳后重新看图并重新测量目标坐标。"
                    "保持中会先回位释放，不得持物行走。视野不足不得猜测后方或侧方安全。")
+    if hand is not None:
+        packet["revo2"] = hand
+        prompt += ("本轮只做单侧臂手协同。revo2.position 为六轴行程，0 张开，1000 闭合。"
+                   "按 phase 执行，start 先 hand_open，open 可选一次 hand_pre_grasp 或开始接近。"
+                   "open、prepared、approach 每次先 measure 目标再 move_palms_to，保持另一侧。"
+                   "仅在 approach 重新观察且确认提手已在指间后 hand_close 一次，hand_percent 为闭合行程百分比，"
+                   "禁止全握，其余工具填 0。手指动作时所有臂参数填空。禁止提起、行走、回位或挤压。"
+                   "位置到位不能证明抓稳，证据不足选 stop 或 observe。")
+    else:
+        prompt += "本轮整机工具不能直接控制手指。"
     # All queries reuse this observation and transport. No extra motion round.
     for query in range(4):
-        reply = transport(prompt,packet,LIVE_SCHEMA if allow_walk else ARM_SCHEMA)
+        reply = transport(prompt,packet,COORD_SCHEMA if hand is not None else LIVE_SCHEMA if allow_walk else ARM_SCHEMA)
         tool = reply["tool"]
+        if hand is not None:
+            pct = reply.get("hand_percent")
+            if type(pct) not in (float,int) or not 0<=pct<=100:
+                raise ValueError("闭合度无效")
+            valid_pct = 0 < round(pct*10) < 1000 if tool=="hand_close" else pct==0
+            if tool not in COORD_SCHEMA["properties"]["tool"]["enum"] or not valid_pct:
+                raise ValueError("协同工具或闭合度无效")
         revised = update_plan(progress,reply)
         if revised != progress:
             progress = revised
@@ -631,6 +657,17 @@ def _decide(instruction,scene,q,transport,held,home,history,step_limit,ignore_ta
             prompt += "当前帧点测已用完，请决定下一步或重新观察。"
     tool = {"move_delta":"move_joints_delta","move_palms":"move_palms_to"}.get(tool,tool)
     result = dict(tool=tool,reason=str(reply.get("reason",""))[:120],palm_mm=packet["palm_mm"],**progress)
+    if tool in HAND_STEPS:
+        if hand is None or any(reply.get(a+"_"+k) for a in sim.SIDES for k in ("xyz_mm","deg")):
+            raise ValueError("未授权的手部动作或同时请求移臂")
+        expected = dict(hand_open="start", hand_pre_grasp="open", hand_close="approach")
+        if hand["phase"]!=expected[tool] or (tool=="hand_close" and held is None):
+            raise ValueError("臂手动作顺序不符，未下发")
+        return dict(result,side=side,percent=pct)
+    if hand is not None and tool=="move_palms_to":
+        if (edge is None or hand["phase"] not in ("open","prepared","approach")
+                or not any("xyz_mm" in p for batch in packet["measurements"] for p in batch)):
+            raise ValueError("协同移臂需要先张手、识别桌面并在本帧有效点测")
     if tool in ("observe","done","stop"):
         return result
     def pair(key,n):

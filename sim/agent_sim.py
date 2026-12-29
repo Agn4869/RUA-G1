@@ -41,7 +41,7 @@ def vec(v):
     return " ".join(map(str, v))
 
 
-def scene(root, robot_only=False):
+def scene(root, robot_only=False, *, with_table=True):
     world = root.find("worldbody")
     root.find("option").attrib.update(
         timestep=str(DT),
@@ -132,22 +132,24 @@ def scene(root, robot_only=False):
         ET.SubElement(head, "geom", region.attrib, group="3", density="0")
     if robot_only:
         return
-    wood = ".58 .41 .26 1"
-    geom(world, "table", [0.47, 0, TABLE - 0.03], [0.285, 0.53, 0.03], wood)
-    for x in (0.22, 0.71):
-        for y in (-0.48, 0.48):
-            geom(
-                world,
-                "leg%.2f%.2f" % (x, y),
-                [x, y, -0.39],
-                [0.019, 0.019, 0.44],
-                ".12 .18 .23 1",
-            )
+    if with_table:
+        wood = ".58 .41 .26 1"
+        geom(world, "table", [0.47, 0, TABLE - 0.03], [0.285, 0.53, 0.03], wood)
+        for x in (0.22, 0.71):
+            for y in (-0.48, 0.48):
+                geom(
+                    world,
+                    "leg%.2f%.2f" % (x, y),
+                    [x, y, -0.39],
+                    [0.019, 0.019, 0.44],
+                    ".12 .18 .23 1",
+                )
     # D435 link already carries the G1 mounting pose. Optical forward is link +X.
     mount = world.find(".//body[@name='d435_link']")
     ET.SubElement(mount, "camera", name="head_rgbd", xyaxes="0 -1 0 0 0 1",
                   fovy=str(np.degrees(2*np.arctan(180/320))))
-    load_props(root, world)
+    if with_table:
+        load_props(root, world)
     ET.SubElement(
         world,
         "light",
@@ -163,8 +165,8 @@ def scene(root, robot_only=False):
         key.set("offheight", "1050")
 
 
-def build(initial=None):
-    return virtual.build(scene, initial)
+def build(initial=None, *, with_table=True):
+    return virtual.build(lambda root: scene(root, with_table=with_table), initial)
 
 
 class IK:
@@ -238,13 +240,14 @@ class Agent(BimanualPolicy):
     def now(self):
         return self.d.time
 
-    def __init__(self, model=None, seed=0, initial=None):
+    def __init__(self, model=None, seed=0, initial=None, *, with_table=True):
         self.initial_q = np.array(
             virtual.START if initial is None else initial, dtype=float
         )
         if self.initial_q.shape != (29,) or not np.isfinite(self.initial_q).all():
             raise ValueError("需要完整的 29 轴起姿")
-        self.m = model if model is not None else build(self.initial_q)
+        self.m = model if model is not None else build(self.initial_q, with_table=with_table)
+        self.with_table = mj.mj_name2id(self.m, mj.mjtObj.mjOBJ_GEOM, "table") >= 0
         self.d = mj.MjData(self.m)
         self.ik = IK(self.m)
         self.pads = {
@@ -253,8 +256,8 @@ class Agent(BimanualPolicy):
             for g in range(self.m.ngeom)
             if self.m.geom(g).name.startswith(s + "_rubber_part")
         }
-        self.can_id = self.m.geom("can_collision").id
-        self.floor = self.m.geom("bottom").id
+        self.can_id = self.m.geom("can_collision").id if self.with_table else None
+        self.floor = self.m.geom("bottom").id if self.with_table else None
         self.kp = np.tile([520, 520, 370, 380, 110, 115, 110], 2)
         self.kd = np.tile([25, 25, 10, 13, 2.6, 3.6, 2.8], 2)
         self.camera = HeadCamera(self.m)
@@ -263,6 +266,9 @@ class Agent(BimanualPolicy):
     def observe(self):
         self.rgb, self.depth = self.camera.capture(self.d)
         self.frame_time = self.now
+        if not self.with_table:
+            self.seen_can = self.seen_basket = False
+            return
         can, basket = locate(self.rgb, self.depth, self.camera.origin, self.camera.focal, self.camera.rotation)
         self.seen_can = can is not None
         self.seen_basket = basket is not None
@@ -286,16 +292,17 @@ class Agent(BimanualPolicy):
         by = -sign * rng.uniform(0.121, 0.128)
         m, d = self.m, self.d
         mj.mj_resetData(m, d)
-        d.joint("basket_free").qpos[:3] = [
-            rng.uniform(0.443, 0.458),
-            by,
-            TABLE + 0.0001,
-        ]
-        d.joint("bottle_free").qpos[:3] = [
-            rng.uniform(0.31, 0.336),
-            y,
-            TABLE + H + 0.0004,
-        ]
+        if self.with_table:
+            d.joint("basket_free").qpos[:3] = [
+                rng.uniform(0.443, 0.458),
+                by,
+                TABLE + 0.0001,
+            ]
+            d.joint("bottle_free").qpos[:3] = [
+                rng.uniform(0.31, 0.336),
+                y,
+                TABLE + H + 0.0004,
+            ]
         self.home = np.array([0.349, 0.0, 0.281, 0.15])
         self.pose = self.home.copy()
         self.ik = IK(m)
@@ -346,6 +353,8 @@ class Agent(BimanualPolicy):
         self.collisions = set()
         self.joint_path = [self.ref.copy()]
         self.press = 0.033 + PAD - 0.009
+        if not self.with_table:
+            return
         self.move(0, self.home, self.breaks[-1] + 0.18)
         if not self.seen_can or not self.seen_basket:
             self.finish("RGB-D 未识别到可乐罐或果篮，请重新摆放")
@@ -372,7 +381,7 @@ class Agent(BimanualPolicy):
                         self.palm[side] = True
                 elif other == self.floor:
                     self.on_floor = True
-            elif c.dist < -0.001 and {a, b} != {self.floor, self.m.geom("table").id}:
+            elif c.dist < -0.001 and (not self.with_table or {a, b} != {self.floor, self.m.geom("table").id}):
                 self.collisions.add((self.m.geom(a).name, self.m.geom(b).name))
 
     def advance_physics(self, ref):
@@ -392,7 +401,7 @@ class Agent(BimanualPolicy):
 
     def step(self):
         """One 10 ms observation and planning cycle, five physical substeps."""
-        if self.phase >= 9:
+        if not self.with_table or self.phase >= 9:
             return
         m, d = self.m, self.d
         # Reacquire at the start of approach before the first lateral command.
