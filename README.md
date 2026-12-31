@@ -1,5 +1,7 @@
 # G1 EDU 29 轴 + Revo2 ｜吊装联调版
 
+RUA-G1 是 Agent 与现场工作台，负责任务编排、感知、预演和实验记录。[Gala](https://github.com/Agn4869/Gala) 维护全身运动框架、仿真和 [HoloMotion v1.4.0 Orin 部署包](https://github.com/Agn4869/Gala/tree/main/deploy)。下文的 Orin 容器服务于 RUA-G1 的现场采集和实验接口。
+
 本版默认只采集。只读不依赖外部监控进程、站立判定、FSM、URDF 或标定结果。动作服务与 CLI 都显式选择同一设备才可能下发。dev7 的四个配置开关保持 false，实验室单步通道独立于 dev7，不执行 dev7 的全轨迹认证。不要同时运行其他上身或手部写入器。
 
 ## 1　部署与无设备测试
